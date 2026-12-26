@@ -30,6 +30,10 @@ pub enum ProviderError {
     },
     #[error("respuesta inválida de {provider}: {message}")]
     InvalidResponse { provider: String, message: String },
+    #[error("endpoint inseguro rechazado para {0}: se requiere HTTPS")]
+    InsecureEndpoint(String),
+    #[error("respuesta de {provider} excede el límite máximo permitido ({max_bytes} bytes)")]
+    ResponseTooLarge { provider: String, max_bytes: usize },
     #[error("proveedor de precios no registrado: {0}")]
     NotFound(String),
 }

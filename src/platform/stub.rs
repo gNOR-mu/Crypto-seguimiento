@@ -80,6 +80,45 @@ pub fn send_notification(_title: &str, _body: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn harden_process() {}
+
+pub fn lock_memory(_ptr: *const u8, _len: usize) -> bool {
+    false
+}
+
+pub fn unlock_memory(_ptr: *const u8, _len: usize) {}
+
+pub fn dpapi_supported() -> bool {
+    false
+}
+
+pub fn protect_local_secret(_plaintext: &[u8], _purpose: &str) -> Result<Vec<u8>, String> {
+    Err("DPAPI solo está disponible en Windows".to_string())
+}
+
+pub fn unprotect_local_secret(
+    _ciphertext: &[u8],
+    _purpose: &str,
+) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    Err("DPAPI solo está disponible en Windows".to_string())
+}
+
+pub fn restrict_path_owner_only(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("no se pudo inspeccionar '{}': {e}", path.display()))?;
+        let mode = if meta.is_dir() { 0o700 } else { 0o600 };
+        let perms = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(path, perms)
+            .map_err(|e| format!("no se pudo aplicar permisos a '{}': {e}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// Manejador stub para actualizar el tooltip del tray en sistemas distintos de Windows.
 #[derive(Clone, Default)]
 pub struct TrayTooltipHandle {

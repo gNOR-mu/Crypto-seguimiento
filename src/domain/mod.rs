@@ -269,16 +269,17 @@ pub struct AlertEvent {
 pub const MIN_UI_SCALE_PCT: u16 = 80;
 pub const MAX_UI_SCALE_PCT: u16 = 200;
 
-/// Preferencias persistentes del usuario.
+/// Preferencias persistentes del usuario (libre de secretos en texto plano).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub poll_interval_minutes: u64,
     pub provider_name: String,
-    pub coingecko_api_key: String,
     pub autostart_windows: bool,
     pub minimize_to_tray: bool,
     pub alerts_paused: bool,
     pub ui_scale_pct: u16,
+    /// Minutos de inactividad para auto-bloqueo cuando la bóveda usa contraseña maestra (`0` = desactivado).
+    pub auto_lock_minutes: u64,
 }
 
 impl Settings {
@@ -293,11 +294,11 @@ impl Default for Settings {
         Self {
             poll_interval_minutes: 10,
             provider_name: "coingecko".to_string(),
-            coingecko_api_key: String::new(),
             autostart_windows: false,
             minimize_to_tray: true,
             alerts_paused: false,
             ui_scale_pct: 100,
+            auto_lock_minutes: 15,
         }
     }
 }

@@ -522,8 +522,11 @@ fn coingecko_provider_fetches_prices_searches_and_handles_rate_limit() {
         }
     });
 
-    let provider = CoinGeckoProvider::new("demo-key");
-    provider.set_base_url(format!("http://{addr}"));
+    let provider = CoinGeckoProvider::new_for_local_test(
+        format!("http://{addr}"),
+        Some(secrecy::SecretString::from("demo-key".to_string())),
+    )
+    .expect("loopback local test provider");
 
     let uni = Asset {
         id: "uniswap".into(),
@@ -943,4 +946,18 @@ fn font_scale_slider_only_commits_after_release_not_while_dragging() {
     assert!(should_commit_scale_slider(
         false, false, false, true, 130, 100
     ));
+}
+
+#[test]
+fn app_version_matches_expected_release() {
+    assert_eq!(crypto_seguimiento::APP_VERSION, "0.2.0");
+    assert_eq!(crypto_seguimiento::APP_VERSION, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        crypto_seguimiento::app_window_title(),
+        "Crypto Seguimiento v0.2.0 — Precios y Portafolio CLP"
+    );
+    assert_eq!(
+        crypto_seguimiento::APP_REPOSITORY_URL,
+        "https://github.com/gNOR-mu/Crypto-seguimiento"
+    );
 }

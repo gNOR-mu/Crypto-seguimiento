@@ -9,13 +9,19 @@ use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use rust_decimal::Decimal;
 
+use secrecy::SecretString;
+
 use crate::domain::format::{
     format_clp, format_qty, format_signed_pct, format_usd, parse_decimal_input,
 };
 use crate::domain::{Transaction, TransactionType};
 use crate::ioexport;
 use crate::portfolio;
-use crate::ui::{COLOR_ACCENT, COLOR_MUTED, COLOR_NEGATIVE, COLOR_POSITIVE, CryptoApp, pnl_color};
+use crate::security::{self, KdfParams};
+use crate::ui::{
+    COLOR_ACCENT, COLOR_MUTED, COLOR_NEGATIVE, COLOR_POSITIVE, COLOR_WARNING, CryptoApp,
+    EncryptedBackupMode, pnl_color,
+};
 
 pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
     // 1. Formulario de registro de operación + Exportar/Importar.
@@ -25,11 +31,33 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.strong("Registrar compra o venta");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Exportar CSV").clicked() {
+                    if ui
+                        .button("Exportar CSV")
+                        .on_hover_text(
+                            "Advertencia: el archivo CSV se guarda en texto plano sin cifrar.",
+                        )
+                        .clicked()
+                    {
                         handle_export_csv(app);
                     }
-                    if ui.button("Exportar JSON").clicked() {
+                    if ui
+                        .button("Exportar JSON")
+                        .on_hover_text(
+                            "Advertencia: el archivo JSON se guarda en texto plano sin cifrar.",
+                        )
+                        .clicked()
+                    {
                         handle_export_json(app);
+                    }
+                    if ui
+                        .button("Exportar cifrado")
+                        .on_hover_text(
+                            "Guarda un respaldo .csgvault cifrado con Argon2id + XChaCha20-Poly1305.",
+                        )
+                        .clicked()
+                    {
+                        app.tx_form.clear_backup_secrets();
+                        app.tx_form.backup_mode = Some(EncryptedBackupMode::Export);
                     }
                     if ui.button("Importar CSV").clicked() {
                         handle_import_csv(app);
@@ -37,9 +65,22 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                     if ui.button("Importar JSON").clicked() {
                         handle_import_json(app);
                     }
+                    if ui
+                        .button("Importar cifrado")
+                        .on_hover_text("Abre un respaldo .csgvault cifrado con contraseña.")
+                        .clicked()
+                    {
+                        app.tx_form.clear_backup_secrets();
+                        app.tx_form.backup_mode = Some(EncryptedBackupMode::Import);
+                    }
                     ui.checkbox(&mut app.tx_form.replace_on_import, "Reemplazar al importar");
                 });
             });
+
+            if let Some(mode) = app.tx_form.backup_mode {
+                ui.add_space(6.0);
+                show_encrypted_backup_bar(app, ui, mode);
+            }
 
             ui.add_space(6.0);
             egui::Grid::new("tx_form_grid")
@@ -320,12 +361,14 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
         });
 
     if let Some(id) = delete_id {
-        match app.store.delete_transaction(id) {
-            Ok(()) => {
+        let res = app.store.as_ref().map(|s| s.delete_transaction(id));
+        match res {
+            Some(Ok(())) => {
                 app.reload_from_store();
                 app.set_info("Operación eliminada.");
             }
-            Err(err) => app.set_error(format!("No se pudo eliminar la operación: {err}")),
+            Some(Err(err)) => app.set_error(format!("No se pudo eliminar la operación: {err}")),
+            None => app.set_error("La bóveda está bloqueada."),
         }
     }
 }
@@ -457,8 +500,9 @@ fn submit_transaction(app: &mut CryptoApp) {
         created_at: Utc::now(),
     };
 
-    match app.store.create_transaction(&tx) {
-        Ok(_) => {
+    let res = app.store.as_ref().map(|s| s.create_transaction(&tx));
+    match res {
+        Some(Ok(_)) => {
             app.tx_form.quantity_str.clear();
             app.tx_form.unit_clp_str.clear();
             app.tx_form.total_clp_str.clear();
@@ -473,7 +517,151 @@ fn submit_transaction(app: &mut CryptoApp) {
                 format_clp(unit_price_clp)
             ));
         }
-        Err(err) => app.set_error(format!("No se pudo guardar la operación: {err}")),
+        Some(Err(err)) => app.set_error(format!("No se pudo guardar la operación: {err}")),
+        None => app.set_error("La bóveda está bloqueada."),
+    }
+}
+
+fn show_encrypted_backup_bar(app: &mut CryptoApp, ui: &mut egui::Ui, mode: EncryptedBackupMode) {
+    egui::Frame::group(ui.style())
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            let title = match mode {
+                EncryptedBackupMode::Export => "Exportar respaldo cifrado (.csgvault)",
+                EncryptedBackupMode::Import => "Importar respaldo cifrado (.csgvault)",
+            };
+            ui.horizontal(|ui| {
+                ui.strong(title);
+                ui.label(
+                    egui::RichText::new("Argon2id + XChaCha20-Poly1305")
+                        .color(COLOR_WARNING)
+                        .small(),
+                );
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Contraseña:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.tx_form.backup_password)
+                        .password(true)
+                        .hint_text("Mínimo 10 caracteres")
+                        .desired_width(180.0),
+                );
+                if mode == EncryptedBackupMode::Export {
+                    ui.label("Confirmar:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.tx_form.backup_confirm_password)
+                            .password(true)
+                            .hint_text("Repite la contraseña")
+                            .desired_width(180.0),
+                    );
+                }
+                let action_label = match mode {
+                    EncryptedBackupMode::Export => "Guardar respaldo cifrado",
+                    EncryptedBackupMode::Import => "Abrir respaldo cifrado",
+                };
+                if ui.button(action_label).clicked() {
+                    match mode {
+                        EncryptedBackupMode::Export => handle_export_encrypted(app),
+                        EncryptedBackupMode::Import => handle_import_encrypted(app),
+                    }
+                }
+                if ui.button("Cancelar").clicked() {
+                    app.tx_form.clear_backup_secrets();
+                }
+            });
+            if mode == EncryptedBackupMode::Export {
+                crate::ui::show_password_match_feedback(
+                    ui,
+                    &app.tx_form.backup_password,
+                    &app.tx_form.backup_confirm_password,
+                );
+            }
+        });
+}
+
+fn handle_export_encrypted(app: &mut CryptoApp) {
+    if app.tx_form.backup_password != app.tx_form.backup_confirm_password {
+        app.tx_form.clear_backup_secrets();
+        app.set_error("Las contraseñas del respaldo cifrado no coinciden.");
+        return;
+    }
+    if let Err(err) = security::validate_passphrase(&app.tx_form.backup_password) {
+        app.tx_form.clear_backup_secrets();
+        app.set_error(format!("Contraseña inválida para respaldo: {err}"));
+        return;
+    }
+
+    let passphrase = SecretString::from(app.tx_form.backup_password.clone());
+    app.tx_form.clear_backup_secrets();
+
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Respaldo cifrado Crypto Seguimiento", &["csgvault"])
+        .set_file_name("crypto-transacciones.csgvault")
+        .save_file()
+    else {
+        return;
+    };
+
+    match File::create(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|f| {
+            ioexport::export_encrypted_backup(
+                BufWriter::new(f),
+                &app.transactions,
+                &passphrase,
+                KdfParams::owasp_default(),
+            )
+        }) {
+        Ok(()) => app.set_info(format!(
+            "Respaldo cifrado guardado en {} (Argon2id + XChaCha20-Poly1305).",
+            path.display()
+        )),
+        Err(err) => app.set_error(format!("Error al exportar respaldo cifrado: {err}")),
+    }
+}
+
+fn handle_import_encrypted(app: &mut CryptoApp) {
+    if app.tx_form.backup_password.is_empty() {
+        app.set_error("Ingresa la contraseña para descifrar el respaldo.");
+        return;
+    }
+
+    let passphrase = SecretString::from(app.tx_form.backup_password.clone());
+    app.tx_form.clear_backup_secrets();
+
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Respaldo cifrado Crypto Seguimiento", &["csgvault"])
+        .pick_file()
+    else {
+        return;
+    };
+
+    let parsed = File::open(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|f| ioexport::import_encrypted_backup(BufReader::new(f), &passphrase));
+
+    match parsed {
+        Ok(txs) => {
+            let replace = app.tx_form.replace_on_import;
+            let res = app
+                .store
+                .as_ref()
+                .map(|s| s.import_transactions(&txs, replace));
+            match res {
+                Some(Ok(n)) => {
+                    app.reload_from_store();
+                    app.set_info(format!(
+                        "Se importaron {n} transacción(es) desde respaldo cifrado."
+                    ));
+                }
+                Some(Err(err)) => {
+                    app.set_error(format!("Error al guardar respaldo importado: {err}"));
+                }
+                None => app.set_error("La bóveda está bloqueada."),
+            }
+        }
+        Err(err) => app.set_error(format!("Error al abrir respaldo cifrado: {err}")),
     }
 }
 
@@ -490,7 +678,10 @@ fn handle_export_csv(app: &mut CryptoApp) {
         .map_err(|e| e.to_string())
         .and_then(|f| ioexport::export_csv(BufWriter::new(f), &app.transactions))
     {
-        Ok(()) => app.set_info(format!("Transacciones exportadas a {}", path.display())),
+        Ok(()) => app.set_info(format!(
+            "Transacciones exportadas en texto plano a {} (sin cifrar).",
+            path.display()
+        )),
         Err(err) => app.set_error(format!("Error al exportar CSV: {err}")),
     }
 }
@@ -508,7 +699,10 @@ fn handle_export_json(app: &mut CryptoApp) {
         .map_err(|e| e.to_string())
         .and_then(|f| ioexport::export_json(BufWriter::new(f), &app.transactions))
     {
-        Ok(()) => app.set_info(format!("Respaldo JSON guardado en {}", path.display())),
+        Ok(()) => app.set_info(format!(
+            "Respaldo JSON guardado en texto plano en {} (sin cifrar).",
+            path.display()
+        )),
         Err(err) => app.set_error(format!("Error al exportar JSON: {err}")),
     }
 }
@@ -526,16 +720,21 @@ fn handle_import_csv(app: &mut CryptoApp) {
         .and_then(|f| ioexport::import_csv(BufReader::new(f)));
 
     match parsed {
-        Ok(txs) => match app
-            .store
-            .import_transactions(&txs, app.tx_form.replace_on_import)
-        {
-            Ok(n) => {
-                app.reload_from_store();
-                app.set_info(format!("Se importaron {n} transacción(es) desde CSV."));
+        Ok(txs) => {
+            let replace = app.tx_form.replace_on_import;
+            let res = app
+                .store
+                .as_ref()
+                .map(|s| s.import_transactions(&txs, replace));
+            match res {
+                Some(Ok(n)) => {
+                    app.reload_from_store();
+                    app.set_info(format!("Se importaron {n} transacción(es) desde CSV."));
+                }
+                Some(Err(err)) => app.set_error(format!("Error al guardar CSV importado: {err}")),
+                None => app.set_error("La bóveda está bloqueada."),
             }
-            Err(err) => app.set_error(format!("Error al guardar CSV importado: {err}")),
-        },
+        }
         Err(err) => app.set_error(format!("Error al leer CSV: {err}")),
     }
 }
@@ -553,16 +752,21 @@ fn handle_import_json(app: &mut CryptoApp) {
         .and_then(|f| ioexport::import_json(BufReader::new(f)));
 
     match parsed {
-        Ok(txs) => match app
-            .store
-            .import_transactions(&txs, app.tx_form.replace_on_import)
-        {
-            Ok(n) => {
-                app.reload_from_store();
-                app.set_info(format!("Se importaron {n} transacción(es) desde JSON."));
+        Ok(txs) => {
+            let replace = app.tx_form.replace_on_import;
+            let res = app
+                .store
+                .as_ref()
+                .map(|s| s.import_transactions(&txs, replace));
+            match res {
+                Some(Ok(n)) => {
+                    app.reload_from_store();
+                    app.set_info(format!("Se importaron {n} transacción(es) desde JSON."));
+                }
+                Some(Err(err)) => app.set_error(format!("Error al guardar JSON importado: {err}")),
+                None => app.set_error("La bóveda está bloqueada."),
             }
-            Err(err) => app.set_error(format!("Error al guardar JSON importado: {err}")),
-        },
+        }
         Err(err) => app.set_error(format!("Error al leer JSON: {err}")),
     }
 }
