@@ -1217,3 +1217,87 @@ fn alert_notification_includes_unrealized_pnl_only_when_holding_asset() {
         btc_alert.message
     );
 }
+
+#[test]
+fn saved_simulations_persist_filter_and_delete_by_asset() {
+    use crypto_seguimiento::domain::SavedSimulation;
+
+    let store = Store::open_in_memory().expect("open memory sqlite");
+    let now = Utc::now();
+
+    store
+        .upsert_asset(&Asset {
+            id: "bitcoin".into(),
+            symbol: "BTC".into(),
+            name: "Bitcoin".into(),
+            enabled: true,
+            created_at: now,
+        })
+        .unwrap();
+
+    let make_sim = |asset_id: &str, symbol: &str, target: &str, profit: &str| SavedSimulation {
+        id: 0,
+        asset_id: asset_id.into(),
+        symbol: symbol.into(),
+        quantity_to_sell: dec("10"),
+        target_price: dec(target),
+        price_currency: Currency::Clp,
+        effective_price_clp: dec(target),
+        fee_percent: dec("1.5"),
+        fee_fixed_clp: Decimal::ZERO,
+        gross_proceeds_clp: dec("65000"),
+        estimated_fee_clp: dec("975"),
+        net_proceeds_clp: dec("64025"),
+        proportional_cost_clp: dec("50000"),
+        net_profit_clp: dec(profit),
+        net_profit_pct: dec("28.05"),
+        remaining_holdings: dec("5"),
+        created_at: now,
+    };
+
+    let uni_1 = store
+        .create_saved_simulation(&make_sim("uniswap", "UNI", "6500", "14025"))
+        .unwrap();
+    let uni_2 = store
+        .create_saved_simulation(&make_sim("uniswap", "UNI", "7500", "24025"))
+        .unwrap();
+    let btc_1 = store
+        .create_saved_simulation(&make_sim("bitcoin", "BTC", "90000000", "500000"))
+        .unwrap();
+
+    assert_eq!(store.list_saved_simulations(None, 50).unwrap().len(), 3);
+    assert_eq!(
+        store
+            .list_saved_simulations(Some("uniswap"), 50)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        store
+            .list_saved_simulations(Some("bitcoin"), 50)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Eliminar una simulación individual de UNI.
+    store.delete_saved_simulation(uni_1).unwrap();
+    let uni_remaining = store.list_saved_simulations(Some("uniswap"), 50).unwrap();
+    assert_eq!(uni_remaining.len(), 1);
+    assert_eq!(uni_remaining[0].id, uni_2);
+
+    // Eliminar todo el historial de UNI no debe afectar las simulaciones de BTC.
+    let deleted_uni = store.delete_saved_simulations_by_asset("uniswap").unwrap();
+    assert_eq!(deleted_uni, 1);
+    assert!(
+        store
+            .list_saved_simulations(Some("uniswap"), 50)
+            .unwrap()
+            .is_empty()
+    );
+
+    let btc_remaining = store.list_saved_simulations(Some("bitcoin"), 50).unwrap();
+    assert_eq!(btc_remaining.len(), 1);
+    assert_eq!(btc_remaining[0].id, btc_1);
+}

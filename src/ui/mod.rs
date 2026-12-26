@@ -25,8 +25,8 @@ use zeroize::Zeroize;
 
 use crate::domain::{
     AlertEvent, AlertRule, Asset, AssetSearchResult, Currency, MAX_UI_SCALE_PCT, MIN_UI_SCALE_PCT,
-    PortfolioSummary, PriceSnapshot, ReferenceMode, RuleType, Settings, Transaction,
-    TransactionType,
+    PortfolioSummary, PriceSnapshot, ReferenceMode, RuleType, SavedSimulation, Settings,
+    Transaction, TransactionType,
 };
 use crate::platform::tooltip::format_tray_tooltip_with_positions;
 use crate::platform::{
@@ -289,6 +289,7 @@ pub struct CryptoApp {
     pub(crate) summary: PortfolioSummary,
     pub(crate) alert_rules: Vec<AlertRule>,
     pub(crate) alert_events: Vec<AlertEvent>,
+    pub(crate) saved_simulations: Vec<SavedSimulation>,
     pub(crate) price_history: Vec<PriceSnapshot>,
     pub(crate) current_tooltip: String,
 
@@ -503,6 +504,7 @@ impl CryptoApp {
             summary: PortfolioSummary::default(),
             alert_rules: Vec::new(),
             alert_events: Vec::new(),
+            saved_simulations: Vec::new(),
             price_history: Vec::new(),
             current_tooltip: String::new(),
             status_banner: None,
@@ -610,6 +612,7 @@ impl CryptoApp {
         self.summary = PortfolioSummary::default();
         self.alert_rules.clear();
         self.alert_events.clear();
+        self.saved_simulations.clear();
         self.price_history.clear();
         self.status_banner = None;
 
@@ -727,6 +730,7 @@ impl CryptoApp {
         self.summary = portfolio::calculate(&self.assets, &self.transactions, &self.latest_prices);
         self.alert_rules = store.list_alert_rules(false).unwrap_or_default();
         self.alert_events = store.list_alert_events(100).unwrap_or_default();
+        self.saved_simulations = store.list_saved_simulations(None, 200).unwrap_or_default();
         self.reload_price_history();
 
         // Garantizar que los selectores apunten a un activo existente.

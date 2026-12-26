@@ -378,3 +378,25 @@ pub struct SaleSimulationResult {
     pub remaining_holdings: Decimal,
     pub exceeds_holdings: bool,
 }
+
+/// Simulación de venta guardada en el historial para comparar escenarios por criptomoneda.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedSimulation {
+    pub id: i64,
+    pub asset_id: String,
+    pub symbol: String,
+    pub quantity_to_sell: Decimal,
+    pub target_price: Decimal,
+    pub price_currency: Currency,
+    pub effective_price_clp: Decimal,
+    pub fee_percent: Decimal,
+    pub fee_fixed_clp: Decimal,
+    pub gross_proceeds_clp: Decimal,
+    pub estimated_fee_clp: Decimal,
+    pub net_proceeds_clp: Decimal,
+    pub proportional_cost_clp: Decimal,
+    pub net_profit_clp: Decimal,
+    pub net_profit_pct: Decimal,
+    pub remaining_holdings: Decimal,
+    pub created_at: DateTime<Utc>,
+}

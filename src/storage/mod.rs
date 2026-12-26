@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::domain::{
     AlertEvent, AlertRule, Asset, Currency, PriceQuote, PriceSnapshot, ReferenceMode, RuleType,
-    Settings, Transaction, TransactionType,
+    SavedSimulation, Settings, Transaction, TransactionType,
 };
 use crate::security::{self, EnvelopePurpose, KdfParams, MasterKey, SALT_LEN, SecurityError};
 
@@ -1081,6 +1081,119 @@ impl Store {
     }
 
     // -------------------------------------------------------------------------
+    // Sale Simulations History
+    // -------------------------------------------------------------------------
+
+    /// Guarda una simulación de venta en el historial local para comparación futura.
+    pub fn create_saved_simulation(&self, sim: &SavedSimulation) -> Result<i64, StorageError> {
+        let asset_id = sim.asset_id.trim().to_lowercase();
+        if asset_id.is_empty() {
+            return Err(StorageError::Validation("asset_id requerido".to_string()));
+        }
+        let symbol = if sim.symbol.trim().is_empty() {
+            asset_id.to_uppercase()
+        } else {
+            sim.symbol.trim().to_uppercase()
+        };
+
+        self.with_conn_write(|conn| {
+            conn.execute(
+                "INSERT INTO sale_simulations (
+                    asset_id, symbol, quantity_to_sell, target_price, price_currency,
+                    effective_price_clp, fee_percent, fee_fixed_clp, gross_proceeds_clp,
+                    estimated_fee_clp, net_proceeds_clp, proportional_cost_clp,
+                    net_profit_clp, net_profit_pct, remaining_holdings, created_at
+                 ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16
+                 )",
+                params![
+                    asset_id,
+                    symbol,
+                    sim.quantity_to_sell.to_string(),
+                    sim.target_price.to_string(),
+                    sim.price_currency.as_str(),
+                    sim.effective_price_clp.to_string(),
+                    sim.fee_percent.to_string(),
+                    sim.fee_fixed_clp.to_string(),
+                    sim.gross_proceeds_clp.to_string(),
+                    sim.estimated_fee_clp.to_string(),
+                    sim.net_proceeds_clp.to_string(),
+                    sim.proportional_cost_clp.to_string(),
+                    sim.net_profit_clp.to_string(),
+                    sim.net_profit_pct.to_string(),
+                    sim.remaining_holdings.to_string(),
+                    sim.created_at.to_rfc3339(),
+                ],
+            )?;
+            Ok(conn.last_insert_rowid())
+        })
+    }
+
+    /// Lista el historial de simulaciones guardadas, opcionalmente filtrado por criptomoneda.
+    pub fn list_saved_simulations(
+        &self,
+        asset_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<SavedSimulation>, StorageError> {
+        let cap = limit.max(1) as i64;
+        self.with_conn_read(|conn| {
+            let mut out = Vec::new();
+            if let Some(aid) = asset_id {
+                let mut stmt = conn.prepare(
+                    "SELECT id, asset_id, symbol, quantity_to_sell, target_price, price_currency,
+                            effective_price_clp, fee_percent, fee_fixed_clp, gross_proceeds_clp,
+                            estimated_fee_clp, net_proceeds_clp, proportional_cost_clp,
+                            net_profit_clp, net_profit_pct, remaining_holdings, created_at
+                     FROM sale_simulations
+                     WHERE asset_id = ?1
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?2",
+                )?;
+                let rows =
+                    stmt.query_map(params![aid.trim().to_lowercase(), cap], map_simulation)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            } else {
+                let mut stmt = conn.prepare(
+                    "SELECT id, asset_id, symbol, quantity_to_sell, target_price, price_currency,
+                            effective_price_clp, fee_percent, fee_fixed_clp, gross_proceeds_clp,
+                            estimated_fee_clp, net_proceeds_clp, proportional_cost_clp,
+                            net_profit_clp, net_profit_pct, remaining_holdings, created_at
+                     FROM sale_simulations
+                     ORDER BY created_at DESC, id DESC
+                     LIMIT ?1",
+                )?;
+                let rows = stmt.query_map(params![cap], map_simulation)?;
+                for row in rows {
+                    out.push(row?);
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// Elimina una simulación individual por ID.
+    pub fn delete_saved_simulation(&self, id: i64) -> Result<(), StorageError> {
+        self.with_conn_write(|conn| {
+            conn.execute("DELETE FROM sale_simulations WHERE id = ?1", params![id])?;
+            Ok(())
+        })
+    }
+
+    /// Elimina todas las simulaciones guardadas asociadas a una criptomoneda y retorna cuántas se borraron.
+    pub fn delete_saved_simulations_by_asset(&self, asset_id: &str) -> Result<usize, StorageError> {
+        let clean = asset_id.trim().to_lowercase();
+        self.with_conn_write(|conn| {
+            let deleted = conn.execute(
+                "DELETE FROM sale_simulations WHERE asset_id = ?1",
+                params![clean],
+            )?;
+            Ok(deleted)
+        })
+    }
+
+    // -------------------------------------------------------------------------
     // Settings
     // -------------------------------------------------------------------------
 
@@ -1351,6 +1464,43 @@ fn bool_to_int(v: bool) -> i64 {
     if v { 1 } else { 0 }
 }
 
+fn map_simulation(row: &rusqlite::Row<'_>) -> rusqlite::Result<SavedSimulation> {
+    let qty_raw: String = row.get(3)?;
+    let target_raw: String = row.get(4)?;
+    let cur_raw: String = row.get(5)?;
+    let eff_raw: String = row.get(6)?;
+    let fee_pct_raw: String = row.get(7)?;
+    let fee_fix_raw: String = row.get(8)?;
+    let gross_raw: String = row.get(9)?;
+    let est_fee_raw: String = row.get(10)?;
+    let net_raw: String = row.get(11)?;
+    let cost_raw: String = row.get(12)?;
+    let profit_raw: String = row.get(13)?;
+    let profit_pct_raw: String = row.get(14)?;
+    let rem_raw: String = row.get(15)?;
+    let created_raw: String = row.get(16)?;
+
+    Ok(SavedSimulation {
+        id: row.get(0)?,
+        asset_id: row.get(1)?,
+        symbol: row.get(2)?,
+        quantity_to_sell: parse_dec(&qty_raw),
+        target_price: parse_dec(&target_raw),
+        price_currency: cur_raw.parse().unwrap_or(Currency::Clp),
+        effective_price_clp: parse_dec(&eff_raw),
+        fee_percent: parse_dec(&fee_pct_raw),
+        fee_fixed_clp: parse_dec(&fee_fix_raw),
+        gross_proceeds_clp: parse_dec(&gross_raw),
+        estimated_fee_clp: parse_dec(&est_fee_raw),
+        net_proceeds_clp: parse_dec(&net_raw),
+        proportional_cost_clp: parse_dec(&cost_raw),
+        net_profit_clp: parse_dec(&profit_raw),
+        net_profit_pct: parse_dec(&profit_pct_raw),
+        remaining_holdings: parse_dec(&rem_raw),
+        created_at: parse_dt(&created_raw),
+    })
+}
+
 fn parse_dec(raw: &str) -> Decimal {
     Decimal::from_str(raw.trim()).unwrap_or(Decimal::ZERO)
 }
@@ -1437,6 +1587,30 @@ CREATE TABLE IF NOT EXISTS alert_events (
 
 CREATE INDEX IF NOT EXISTS idx_alert_events_time
     ON alert_events(triggered_at DESC);
+
+CREATE TABLE IF NOT EXISTS sale_simulations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    asset_id TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    quantity_to_sell TEXT NOT NULL,
+    target_price TEXT NOT NULL,
+    price_currency TEXT NOT NULL CHECK(price_currency IN ('CLP', 'USD')),
+    effective_price_clp TEXT NOT NULL,
+    fee_percent TEXT NOT NULL DEFAULT '0',
+    fee_fixed_clp TEXT NOT NULL DEFAULT '0',
+    gross_proceeds_clp TEXT NOT NULL,
+    estimated_fee_clp TEXT NOT NULL,
+    net_proceeds_clp TEXT NOT NULL,
+    proportional_cost_clp TEXT NOT NULL,
+    net_profit_clp TEXT NOT NULL,
+    net_profit_pct TEXT NOT NULL,
+    remaining_holdings TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(asset_id) REFERENCES assets(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sale_simulations_asset_time
+    ON sale_simulations(asset_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
