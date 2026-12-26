@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Duration, Utc};
 use rust_decimal::Decimal;
 
-use crate::domain::format::{format_clp, format_signed_pct, format_usd};
+use crate::domain::format::{format_clp, format_signed_clp, format_signed_pct, format_usd};
 use crate::domain::{
     AlertRule, Asset, AssetPosition, Currency, PriceQuote, ReferenceMode, RuleType,
 };
@@ -59,7 +59,16 @@ pub fn evaluate(
             .to_uppercase();
 
         let pos = positions.get(&rule.asset_id);
-        if let Some(detail) = match_rule(rule, current_price, pos, &symbol) {
+        if let Some(mut detail) = match_rule(rule, current_price, pos, &symbol) {
+            if let Some(p) = pos
+                && p.holdings > Decimal::ZERO
+            {
+                detail.push_str(&format!(
+                    " | G/P no realizada: {} ({})",
+                    format_signed_clp(p.unrealized_pnl_clp),
+                    format_signed_pct(p.unrealized_pnl_pct)
+                ));
+            }
             triggered.push(TriggeredAlert {
                 title: format!("Alerta {symbol}: {}", rule.name),
                 message: detail,

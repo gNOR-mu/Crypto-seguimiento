@@ -9,8 +9,11 @@ use std::collections::HashMap;
 use chrono::{DateTime, Local, Utc};
 use rust_decimal::Decimal;
 
-use crate::domain::format::{format_clp, format_clp_compact, format_usd_compact};
-use crate::domain::{Asset, PriceSnapshot};
+use crate::domain::format::{
+    format_clp, format_clp_compact, format_signed_clp_compact, format_signed_pct,
+    format_usd_compact,
+};
+use crate::domain::{Asset, AssetPosition, PriceSnapshot};
 
 /// Límite máximo de unidades UTF-16 soportado por `NOTIFYICONDATAW.szTip` en Windows.
 pub const MAX_WINDOWS_TOOLTIP_UTF16: usize = 127;
@@ -22,7 +25,26 @@ pub fn format_tray_tooltip(
     latest: &HashMap<String, PriceSnapshot>,
     updated_at: Option<DateTime<Utc>>,
 ) -> String {
+    format_tray_tooltip_with_positions(assets, latest, &[], updated_at)
+}
+
+/// Construye el texto del tooltip de la bandeja del sistema incluyendo la ganancia/pérdida
+/// no realizada de cada criptomoneda que el usuario posea (`holdings > 0`), respetando
+/// estrictamente el límite de 127 unidades UTF-16 de Windows.
+pub fn format_tray_tooltip_with_positions(
+    assets: &[Asset],
+    latest: &HashMap<String, PriceSnapshot>,
+    positions: &[AssetPosition],
+    updated_at: Option<DateTime<Utc>>,
+) -> String {
+    let pos_by_asset: HashMap<&str, &AssetPosition> = positions
+        .iter()
+        .filter(|p| p.holdings > Decimal::ZERO)
+        .map(|p| (p.asset.id.as_str(), p))
+        .collect();
+
     let mut detailed_lines = Vec::new();
+    let mut compact_pnl_lines = Vec::new();
     let mut compact_lines = Vec::new();
     let mut newest_ts: Option<DateTime<Utc>> = None;
 
@@ -37,22 +59,36 @@ pub fn format_tray_tooltip(
             newest_ts = Some(snap.fetched_at);
         }
 
-        if snap.price_usd > Decimal::ZERO {
-            detailed_lines.push(format!(
+        let pnl_suffix = pos_by_asset.get(asset.id.as_str()).map(|pos| {
+            format!(
+                "G/P {} ({})",
+                format_signed_clp_compact(pos.unrealized_pnl_clp),
+                format_signed_pct(pos.unrealized_pnl_pct)
+            )
+        });
+
+        let price_detailed = if snap.price_usd > Decimal::ZERO {
+            format!(
                 "{}: {} ({})",
                 asset.symbol,
                 format_clp(snap.price_clp),
                 format_usd_compact(snap.price_usd)
-            ));
+            )
         } else {
-            detailed_lines.push(format!("{}: {}", asset.symbol, format_clp(snap.price_clp)));
+            format!("{}: {}", asset.symbol, format_clp(snap.price_clp))
+        };
+
+        let price_compact = format!("{}: {}", asset.symbol, format_clp_compact(snap.price_clp));
+
+        if let Some(ref pnl) = pnl_suffix {
+            detailed_lines.push(format!("{price_detailed} | {pnl}"));
+            compact_pnl_lines.push(format!("{price_compact} | {pnl}"));
+        } else {
+            detailed_lines.push(price_detailed);
+            compact_pnl_lines.push(price_compact.clone());
         }
 
-        compact_lines.push(format!(
-            "{}: {}",
-            asset.symbol,
-            format_clp_compact(snap.price_clp)
-        ));
+        compact_lines.push(price_compact);
     }
 
     if detailed_lines.is_empty() {
@@ -63,19 +99,25 @@ pub fn format_tray_tooltip(
         .or(newest_ts)
         .map(|ts| format!("Act: {}", ts.with_timezone(&Local).format("%H:%M")));
 
-    // 1. Formato completo (CLP + USD) si cabe íntegro.
+    // 1. Formato completo (CLP + USD + G/P no realizada) si cabe íntegro.
     let full = join_lines(&detailed_lines, footer.as_deref(), 0);
     if utf16_len(&full) <= MAX_WINDOWS_TOOLTIP_UTF16 {
         return full;
     }
 
-    // 2. Formato compacto (solo CLP) para mostrar más monedas a la vez.
+    // 2. Formato compacto con G/P no realizada (CLP + G/P) si cabe íntegro.
+    let compact_pnl = join_lines(&compact_pnl_lines, footer.as_deref(), 0);
+    if utf16_len(&compact_pnl) <= MAX_WINDOWS_TOOLTIP_UTF16 {
+        return compact_pnl;
+    }
+
+    // 3. Formato compacto (solo CLP) para mostrar todas las monedas a la vez.
     let compact = join_lines(&compact_lines, footer.as_deref(), 0);
     if utf16_len(&compact) <= MAX_WINDOWS_TOOLTIP_UTF16 {
         return compact;
     }
 
-    // 3. Recorte limpio indicando cuántas monedas adicionales hay en seguimiento.
+    // 4. Recorte limpio indicando cuántas monedas adicionales hay en seguimiento.
     for take in (1..compact_lines.len()).rev() {
         let remaining = compact_lines.len() - take;
         let candidate = join_lines(&compact_lines[..take], footer.as_deref(), remaining);

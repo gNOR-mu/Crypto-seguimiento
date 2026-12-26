@@ -174,47 +174,49 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                     ui.label(egui::RichText::new("Aún no has creado alertas.").color(COLOR_MUTED));
                 }
                 for rule in &app.alert_rules {
-                    egui::Frame::group(ui.style())
-                        .inner_margin(egui::Margin::same(8))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let symbol = app.asset_symbol(&rule.asset_id);
-                                ui.strong(format!("[{symbol}] {}", rule.name));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("Eliminar").clicked() {
-                                            delete_rule = Some(rule.id);
-                                        }
-                                        let mut enabled = rule.enabled;
-                                        if ui.checkbox(&mut enabled, "Activa").changed() {
-                                            toggle_rule = Some((rule.id, enabled));
-                                        }
+                    ui.push_id(rule.id, |ui| {
+                        egui::Frame::group(ui.style())
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let symbol = app.asset_symbol(&rule.asset_id);
+                                    ui.strong(format!("[{symbol}] {}", rule.name));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Eliminar").clicked() {
+                                                delete_rule = Some(rule.id);
+                                            }
+                                            let mut enabled = rule.enabled;
+                                            if ui.checkbox(&mut enabled, "Activa").changed() {
+                                                toggle_rule = Some((rule.id, enabled));
+                                            }
+                                        },
+                                    );
+                                });
+
+                                let cond_desc = describe_rule(rule);
+                                ui.label(egui::RichText::new(cond_desc).small());
+
+                                let meta = format!(
+                                    "Cooldown: {} min | {} | Último disparo: {}",
+                                    rule.cooldown_minutes,
+                                    if rule.one_shot {
+                                        "Disparo único"
+                                    } else {
+                                        "Recurrente"
                                     },
+                                    rule.last_triggered_at
+                                        .map(|t| t
+                                            .with_timezone(&Local)
+                                            .format("%d/%m %H:%M")
+                                            .to_string())
+                                        .unwrap_or_else(|| "Nunca".to_string())
                                 );
+                                ui.label(egui::RichText::new(meta).color(COLOR_MUTED).small());
                             });
-
-                            let cond_desc = describe_rule(rule);
-                            ui.label(egui::RichText::new(cond_desc).small());
-
-                            let meta = format!(
-                                "Cooldown: {} min | {} | Último disparo: {}",
-                                rule.cooldown_minutes,
-                                if rule.one_shot {
-                                    "Disparo único"
-                                } else {
-                                    "Recurrente"
-                                },
-                                rule.last_triggered_at
-                                    .map(|t| t
-                                        .with_timezone(&Local)
-                                        .format("%d/%m %H:%M")
-                                        .to_string())
-                                    .unwrap_or_else(|| "Nunca".to_string())
-                            );
-                            ui.label(egui::RichText::new(meta).color(COLOR_MUTED).small());
-                        });
-                    ui.add_space(4.0);
+                        ui.add_space(4.0);
+                    });
                 }
             });
 

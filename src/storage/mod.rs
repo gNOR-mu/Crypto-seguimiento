@@ -93,6 +93,7 @@ struct StoreInner {
     vault: Option<VaultBackend>,
     plaintext_disk: bool,
     locked: bool,
+    dirty: bool,
 }
 
 /// Repositorio principal respaldado por SQLite y clonable de forma segura entre hilos.
@@ -159,6 +160,7 @@ impl Store {
                 vault: None,
                 plaintext_disk: true,
                 locked: false,
+                dirty: false,
             })),
         })
     }
@@ -173,6 +175,7 @@ impl Store {
                 vault: None,
                 plaintext_disk: false,
                 locked: false,
+                dirty: false,
             })),
         })
     }
@@ -209,6 +212,7 @@ impl Store {
                     }),
                     plaintext_disk: false,
                     locked: false,
+                    dirty: false,
                 })),
             })
         } else {
@@ -224,6 +228,7 @@ impl Store {
                     vault: Some(backend),
                     plaintext_disk: false,
                     locked: false,
+                    dirty: false,
                 })),
             })
         }
@@ -268,6 +273,7 @@ impl Store {
                     }),
                     plaintext_disk: false,
                     locked: false,
+                    dirty: false,
                 })),
             })
         } else {
@@ -288,6 +294,7 @@ impl Store {
                     vault: Some(backend),
                     plaintext_disk: false,
                     locked: false,
+                    dirty: false,
                 })),
             })
         }
@@ -331,6 +338,7 @@ impl Store {
                     vault: Some(backend),
                     plaintext_disk: false,
                     locked: false,
+                    dirty: false,
                 })),
             },
             legacy_api_key,
@@ -382,6 +390,7 @@ impl Store {
                     vault: Some(backend),
                     plaintext_disk: false,
                     locked: false,
+                    dirty: false,
                 })),
             },
             legacy_api_key,
@@ -482,12 +491,20 @@ impl Store {
         self.with_conn_write(|conn| extract_and_delete_legacy_api_key(conn))
     }
 
-    /// Bloquea la bóveda, borra la clave maestra de RAM y reemplaza la DB por una vacía.
+    /// Bloquea la bóveda, intenta persistir cualquier cambio pendiente, borra la clave maestra de RAM y reemplaza la DB por una vacía.
     pub fn lock_and_wipe(&self) {
         if let Ok(mut guard) = self.inner.lock() {
+            if !guard.locked
+                && guard.dirty
+                && let Some(ref vault) = guard.vault
+                && persist_vault_locked(&guard.conn, vault).is_ok()
+            {
+                guard.dirty = false;
+            }
             guard.locked = true;
             // Descartar `VaultBackend` dispara Drop -> zeroize + VirtualUnlock en MasterKey.
             guard.vault = None;
+            guard.dirty = false;
             if let Ok(empty) = Connection::open_in_memory() {
                 guard.conn = empty;
             }
@@ -545,8 +562,12 @@ impl Store {
             return Err(StorageError::VaultLocked);
         }
         let result = f(&mut guard.conn)?;
+        if guard.vault.is_some() {
+            guard.dirty = true;
+        }
         if let Some(ref vault) = guard.vault {
             persist_vault_locked(&guard.conn, vault)?;
+            guard.dirty = false;
         }
         Ok(result)
     }
@@ -973,32 +994,36 @@ impl Store {
     }
 
     /// Registra el instante de disparo de una regla y la desactiva si es `one_shot`.
+    /// Retorna `Ok(true)` si la regla todavía existía y fue actualizada, o `Ok(false)` si ya había sido eliminada.
     pub fn mark_alert_rule_triggered(
         &self,
         id: i64,
         triggered_at: DateTime<Utc>,
         disable: bool,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
         self.with_conn_write(|conn| {
-            if disable {
+            let affected = if disable {
                 conn.execute(
                     "UPDATE alert_rules SET last_triggered_at = ?1, enabled = 0 WHERE id = ?2",
                     params![triggered_at.to_rfc3339(), id],
-                )?;
+                )?
             } else {
                 conn.execute(
                     "UPDATE alert_rules SET last_triggered_at = ?1 WHERE id = ?2",
                     params![triggered_at.to_rfc3339(), id],
-                )?;
-            }
-            Ok(())
+                )?
+            };
+            Ok(affected > 0)
         })
     }
 
-    /// Elimina una regla de alerta por ID.
+    /// Elimina una regla de alerta por ID junto con sus eventos históricos asociados.
     pub fn delete_alert_rule(&self, id: i64) -> Result<(), StorageError> {
         self.with_conn_write(|conn| {
-            conn.execute("DELETE FROM alert_rules WHERE id = ?1", params![id])?;
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM alert_events WHERE rule_id = ?1", params![id])?;
+            tx.execute("DELETE FROM alert_rules WHERE id = ?1", params![id])?;
+            tx.commit()?;
             Ok(())
         })
     }

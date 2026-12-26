@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use crate::alerts::{self, TriggeredAlert};
 use crate::domain::{AlertEvent, PriceQuote};
 use crate::platform::TrayTooltipHandle;
-use crate::platform::tooltip::format_tray_tooltip;
+use crate::platform::tooltip::format_tray_tooltip_with_positions;
 use crate::portfolio;
 use crate::provider::ProviderRegistry;
 use crate::storage::Store;
@@ -201,7 +201,14 @@ fn sync_background_tooltip(
         return;
     };
     if let (Ok(assets), Ok(latest)) = (store.list_assets(false), store.get_latest_prices()) {
-        let tip = format_tray_tooltip(&assets, &latest, update.status.last_success_at);
+        let txs = store.list_transactions(None, true).unwrap_or_default();
+        let summary = portfolio::calculate(&assets, &txs, &latest);
+        let tip = format_tray_tooltip_with_positions(
+            &assets,
+            &latest,
+            &summary.positions,
+            update.status.last_success_at,
+        );
         handle.set_tooltip(&tip);
     }
 }
@@ -329,10 +336,14 @@ fn evaluate_and_persist_alerts(
     let now = Utc::now();
     let triggered = alerts::evaluate(&rules, quotes, &pos_map, &asset_map, now);
 
-    for item in &triggered {
-        store
+    let mut confirmed = Vec::with_capacity(triggered.len());
+    for item in triggered {
+        let still_exists = store
             .mark_alert_rule_triggered(item.rule.id, now, item.should_disable)
             .map_err(|e| format!("error al actualizar estado de alerta: {e}"))?;
+        if !still_exists {
+            continue;
+        }
         let event = AlertEvent {
             id: 0,
             rule_id: item.rule.id,
@@ -345,7 +356,8 @@ fn evaluate_and_persist_alerts(
         store
             .create_alert_event(&event)
             .map_err(|e| format!("error al guardar evento de alerta: {e}"))?;
+        confirmed.push(item);
     }
 
-    Ok(triggered)
+    Ok(confirmed)
 }

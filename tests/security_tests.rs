@@ -526,3 +526,115 @@ fn password_confirmation_feedback_reports_empty_match_and_mismatch() {
         PasswordConfirmStatus::Matches
     );
 }
+
+#[test]
+fn deleted_alert_rule_persists_across_encrypted_vault_reopen_and_never_triggers() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use crypto_seguimiento::domain::{
+        AlertRule, AssetSearchResult, Currency, PriceQuote, ReferenceMode, RuleType,
+    };
+    use crypto_seguimiento::poller;
+    use crypto_seguimiento::provider::ProviderRegistry;
+
+    struct StaticPriceProvider;
+
+    impl PriceProvider for StaticPriceProvider {
+        fn name(&self) -> &'static str {
+            "coingecko"
+        }
+
+        fn fetch_prices(
+            &self,
+            assets: &[Asset],
+        ) -> Result<HashMap<String, PriceQuote>, ProviderError> {
+            let now = Utc::now();
+            Ok(assets
+                .iter()
+                .map(|a| {
+                    (
+                        a.id.clone(),
+                        PriceQuote {
+                            asset_id: a.id.clone(),
+                            price_clp: Decimal::from(7000),
+                            price_usd: Decimal::from(7),
+                            change_24h_pct: Decimal::from(2),
+                            provider: "coingecko".into(),
+                            fetched_at: now,
+                        },
+                    )
+                })
+                .collect())
+        }
+
+        fn search_assets(&self, _query: &str) -> Result<Vec<AssetSearchResult>, ProviderError> {
+            Ok(Vec::new())
+        }
+    }
+
+    let dir = TempDir::new("deleted_alert_vault");
+    let vault_path = dir.path.join("data.db.enc");
+    let pass = secret("contrasena-segura-alertas-2026!");
+
+    let registry = ProviderRegistry::new();
+    registry.register(Arc::new(StaticPriceProvider));
+
+    // 1. Abrir bóveda cifrada, crear alerta de prueba 0.01%, dispararla y luego eliminarla.
+    let rule_id = {
+        let store =
+            Store::open_encrypted_with_password(&vault_path, &pass, KdfParams::fast_for_test())
+                .unwrap();
+
+        let id = store
+            .create_alert_rule(&AlertRule {
+                id: 0,
+                asset_id: "uniswap".into(),
+                name: "Test 0.01%".into(),
+                rule_type: RuleType::PctChangeAbs,
+                currency: Currency::Clp,
+                reference_mode: ReferenceMode::Manual,
+                reference_price: Decimal::from(6500),
+                threshold_value: Decimal::from_str("0.01").unwrap(),
+                cooldown_minutes: 0,
+                one_shot: false,
+                enabled: true,
+                last_triggered_at: None,
+                created_at: Utc::now(),
+            })
+            .unwrap();
+
+        let first = poller::run_once(&store, &registry, 10);
+        assert_eq!(first.triggered_alerts.len(), 1);
+        assert_eq!(store.list_alert_events(10).unwrap().len(), 1);
+
+        store.delete_alert_rule(id).unwrap();
+        assert!(store.list_alert_rules(false).unwrap().is_empty());
+        assert!(store.list_alert_events(10).unwrap().is_empty());
+        assert!(
+            !store
+                .mark_alert_rule_triggered(id, Utc::now(), false)
+                .unwrap(),
+            "marcar una regla eliminada debe retornar false"
+        );
+
+        store.lock_and_wipe();
+        id
+    };
+
+    // 2. Reabrir la bóveda cifrada desde disco: la alerta eliminada no debe existir ni dispararse.
+    let reopened =
+        Store::open_encrypted_with_password(&vault_path, &pass, KdfParams::fast_for_test())
+            .unwrap();
+    assert!(
+        reopened.list_alert_rules(false).unwrap().is_empty(),
+        "la regla eliminada ({rule_id}) no debe reaparecer tras reabrir la bóveda"
+    );
+    assert!(reopened.list_alert_events(10).unwrap().is_empty());
+
+    let after_reopen = poller::run_once(&reopened, &registry, 10);
+    assert!(
+        after_reopen.triggered_alerts.is_empty(),
+        "una alerta eliminada nunca debe dispararse al reabrir la aplicación"
+    );
+}

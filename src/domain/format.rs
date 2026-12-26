@@ -24,6 +24,21 @@ pub fn format_clp_compact(amount: Decimal) -> String {
     format!("{sign}${}", format_grouped(abs, decimals, '.', ','))
 }
 
+/// Formatea un monto en CLP con signo explícito (`+` para positivos) sin el sufijo `" CLP"`.
+pub fn format_signed_clp_compact(amount: Decimal) -> String {
+    let base = format_clp_compact(amount);
+    if amount > Decimal::ZERO {
+        format!("+{base}")
+    } else {
+        base
+    }
+}
+
+/// Formatea un monto en CLP con signo explícito (`+` para positivos) y sufijo `" CLP"`.
+pub fn format_signed_clp(amount: Decimal) -> String {
+    format!("{} CLP", format_signed_clp_compact(amount))
+}
+
 /// Formatea un monto en dólares estadounidenses con sufijo `" USD"`.
 pub fn format_usd(amount: Decimal) -> String {
     format!("{} USD", format_usd_compact(amount))

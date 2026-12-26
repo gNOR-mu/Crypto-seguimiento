@@ -28,7 +28,7 @@ use crate::domain::{
     PortfolioSummary, PriceSnapshot, ReferenceMode, RuleType, Settings, Transaction,
     TransactionType,
 };
-use crate::platform::tooltip::format_tray_tooltip;
+use crate::platform::tooltip::format_tray_tooltip_with_positions;
 use crate::platform::{
     self, NativeWindowHandle, SingleInstanceGuard, TrayAction, TrayController,
     load_app_icon_rgba_resized,
@@ -767,7 +767,12 @@ impl CryptoApp {
 
     pub(crate) fn sync_tray_tooltip(&mut self, updated_at: Option<DateTime<Utc>>) {
         let tip = if self.vault_screen == VaultScreen::Unlocked {
-            format_tray_tooltip(&self.assets, &self.latest_prices, updated_at)
+            format_tray_tooltip_with_positions(
+                &self.assets,
+                &self.latest_prices,
+                &self.summary.positions,
+                updated_at,
+            )
         } else {
             "Crypto Seguimiento — Bóveda bloqueada".to_string()
         };

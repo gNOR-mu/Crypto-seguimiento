@@ -450,9 +450,48 @@ pub fn write_file_atomic_restricted(path: &Path, data: &[u8]) -> Result<(), Secu
     }
 
     let _ = crate::platform::restrict_path_owner_only(&tmp_path);
-    fs::rename(&tmp_path, path)?;
+
+    // En Windows, antivirus o indexadores pueden mantener brevemente bloqueado el archivo
+    // destino tras una escritura reciente; reintentar con backoff corto evita perder cambios.
+    const RENAME_BACKOFF_MS: [u64; 5] = [25, 50, 100, 150, 200];
+    let mut last_err = None;
+    for delay_ms in RENAME_BACKOFF_MS
+        .into_iter()
+        .map(Some)
+        .chain(std::iter::once(None))
+    {
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(err) if delay_ms.is_some() && is_retryable_rename_error(&err) => {
+                last_err = Some(err);
+                if let Some(ms) = delay_ms {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+            }
+            Err(err) => {
+                last_err = Some(err);
+                break;
+            }
+        }
+    }
+    if let Some(err) = last_err {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SecurityError::Io(err));
+    }
+
     let _ = crate::platform::restrict_path_owner_only(path);
     Ok(())
+}
+
+fn is_retryable_rename_error(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    // Win32: ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33).
+    matches!(err.raw_os_error(), Some(5 | 32 | 33))
 }
 
 /// Sobrescribe el archivo con ceros (best-effort), sincroniza a disco, trunca y lo elimina.

@@ -961,3 +961,227 @@ fn app_version_matches_expected_release() {
         "https://github.com/gNOR-mu/Crypto-seguimiento"
     );
 }
+
+#[test]
+fn tray_tooltip_shows_unrealized_pnl_only_when_holding_asset() {
+    use crypto_seguimiento::platform::tooltip::format_tray_tooltip_with_positions;
+
+    let now = Utc::now();
+    let uni = Asset {
+        id: "uniswap".into(),
+        symbol: "UNI".into(),
+        name: "Uniswap".into(),
+        enabled: true,
+        created_at: now,
+    };
+    let btc = Asset {
+        id: "bitcoin".into(),
+        symbol: "BTC".into(),
+        name: "Bitcoin".into(),
+        enabled: true,
+        created_at: now,
+    };
+
+    let mut latest = HashMap::new();
+    latest.insert(
+        "uniswap".into(),
+        PriceSnapshot {
+            id: 1,
+            asset_id: "uniswap".into(),
+            price_clp: dec("7000"),
+            price_usd: dec("7.50"),
+            change_24h_pct: dec("4.0"),
+            provider: "coingecko".into(),
+            fetched_at: now,
+        },
+    );
+    latest.insert(
+        "bitcoin".into(),
+        PriceSnapshot {
+            id: 2,
+            asset_id: "bitcoin".into(),
+            price_clp: dec("90000000"),
+            price_usd: dec("95000"),
+            change_24h_pct: dec("1.0"),
+            provider: "coingecko".into(),
+            fetched_at: now,
+        },
+    );
+
+    let txs = vec![Transaction {
+        id: 1,
+        asset_id: "uniswap".into(),
+        symbol: "UNI".into(),
+        tx_type: TransactionType::Buy,
+        quantity: dec("10"),
+        unit_price_clp: dec("6000"),
+        unit_price_usd: dec("6.30"),
+        total_clp: dec("60000"),
+        fee_clp: Decimal::ZERO,
+        usd_clp_rate: dec("950"),
+        notes: String::new(),
+        occurred_at: now,
+        created_at: now,
+    }];
+
+    let assets = vec![uni.clone(), btc.clone()];
+    let summary = portfolio::calculate(&assets, &txs, &latest);
+
+    let tip = format_tray_tooltip_with_positions(&assets, &latest, &summary.positions, Some(now));
+    assert!(
+        utf16_len(&tip) <= MAX_WINDOWS_TOOLTIP_UTF16,
+        "tooltip excedió 127 UTF-16: len={}, texto={tip}",
+        utf16_len(&tip)
+    );
+    assert!(
+        tip.contains("G/P +$10.000 (+16.67%)"),
+        "debe mostrar G/P no realizada para UNI; recibido: {tip}"
+    );
+    let btc_line = tip
+        .lines()
+        .find(|line| line.starts_with("BTC:"))
+        .expect("debe incluir línea de BTC");
+    assert!(
+        !btc_line.contains("G/P"),
+        "no debe mostrar G/P si no tiene holdings de BTC; recibido: {btc_line}"
+    );
+}
+
+#[test]
+fn alert_notification_includes_unrealized_pnl_only_when_holding_asset() {
+    let now = Utc::now();
+    let uni = Asset {
+        id: "uniswap".into(),
+        symbol: "UNI".into(),
+        name: "Uniswap".into(),
+        enabled: true,
+        created_at: now,
+    };
+    let btc = Asset {
+        id: "bitcoin".into(),
+        symbol: "BTC".into(),
+        name: "Bitcoin".into(),
+        enabled: true,
+        created_at: now,
+    };
+    let mut assets = HashMap::new();
+    assets.insert(uni.id.clone(), uni.clone());
+    assets.insert(btc.id.clone(), btc.clone());
+
+    let mut quotes = HashMap::new();
+    quotes.insert(
+        "uniswap".into(),
+        PriceQuote {
+            asset_id: "uniswap".into(),
+            price_clp: dec("5500"),
+            price_usd: dec("5.80"),
+            change_24h_pct: dec("-5.0"),
+            provider: "mock".into(),
+            fetched_at: now,
+        },
+    );
+    quotes.insert(
+        "bitcoin".into(),
+        PriceQuote {
+            asset_id: "bitcoin".into(),
+            price_clp: dec("90000000"),
+            price_usd: dec("95000"),
+            change_24h_pct: dec("1.0"),
+            provider: "mock".into(),
+            fetched_at: now,
+        },
+    );
+
+    let mut latest = HashMap::new();
+    latest.insert(
+        "uniswap".into(),
+        PriceSnapshot {
+            id: 1,
+            asset_id: "uniswap".into(),
+            price_clp: dec("5500"),
+            price_usd: dec("5.80"),
+            change_24h_pct: dec("-5.0"),
+            provider: "mock".into(),
+            fetched_at: now,
+        },
+    );
+    let txs = vec![Transaction {
+        id: 1,
+        asset_id: "uniswap".into(),
+        symbol: "UNI".into(),
+        tx_type: TransactionType::Buy,
+        quantity: dec("10"),
+        unit_price_clp: dec("6000"),
+        unit_price_usd: dec("6.30"),
+        total_clp: dec("60000"),
+        fee_clp: Decimal::ZERO,
+        usd_clp_rate: dec("950"),
+        notes: String::new(),
+        occurred_at: now,
+        created_at: now,
+    }];
+    let summary = portfolio::calculate(&[uni, btc], &txs, &latest);
+    let pos_map: HashMap<String, _> = summary
+        .positions
+        .into_iter()
+        .map(|p| (p.asset.id.clone(), p))
+        .collect();
+
+    let rules = vec![
+        AlertRule {
+            id: 1,
+            asset_id: "uniswap".into(),
+            name: "UNI baja".into(),
+            rule_type: RuleType::PriceBelow,
+            currency: Currency::Clp,
+            reference_mode: ReferenceMode::Manual,
+            reference_price: Decimal::ZERO,
+            threshold_value: dec("5600"),
+            cooldown_minutes: 0,
+            one_shot: false,
+            enabled: true,
+            last_triggered_at: None,
+            created_at: now,
+        },
+        AlertRule {
+            id: 2,
+            asset_id: "bitcoin".into(),
+            name: "BTC sube".into(),
+            rule_type: RuleType::PriceAbove,
+            currency: Currency::Clp,
+            reference_mode: ReferenceMode::Manual,
+            reference_price: Decimal::ZERO,
+            threshold_value: dec("85000000"),
+            cooldown_minutes: 0,
+            one_shot: false,
+            enabled: true,
+            last_triggered_at: None,
+            created_at: now,
+        },
+    ];
+
+    let triggered = alerts::evaluate(&rules, &quotes, &pos_map, &assets, now);
+    assert_eq!(triggered.len(), 2);
+
+    let uni_alert = triggered
+        .iter()
+        .find(|t| t.rule.asset_id == "uniswap")
+        .unwrap();
+    assert!(
+        uni_alert
+            .message
+            .contains("G/P no realizada: -$5.000 CLP (-8.33%)"),
+        "alerta de UNI debe incluir pérdida no realizada; recibido: {}",
+        uni_alert.message
+    );
+
+    let btc_alert = triggered
+        .iter()
+        .find(|t| t.rule.asset_id == "bitcoin")
+        .unwrap();
+    assert!(
+        !btc_alert.message.contains("G/P no realizada"),
+        "alerta de BTC sin holdings no debe incluir G/P; recibido: {}",
+        btc_alert.message
+    );
+}
