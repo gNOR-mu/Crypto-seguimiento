@@ -1,6 +1,6 @@
 [package]
 name = "crypto-seguimiento"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Aplicación de escritorio para Windows en Rust + egui para seguimiento de precios de criptomonedas, alertas y portafolio en CLP"
 authors = ["gNOR-mu"]
