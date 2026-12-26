@@ -60,8 +60,15 @@ pub fn format_tray_tooltip_with_positions(
         }
 
         let pnl_suffix = pos_by_asset.get(asset.id.as_str()).map(|pos| {
+            let indicator = if pos.unrealized_pnl_clp > Decimal::ZERO {
+                "🟢"
+            } else if pos.unrealized_pnl_clp < Decimal::ZERO {
+                "🔴"
+            } else {
+                "⚪"
+            };
             format!(
-                "G/P {} ({})",
+                "{indicator} G/P {} ({})",
                 format_signed_clp_compact(pos.unrealized_pnl_clp),
                 format_signed_pct(pos.unrealized_pnl_pct)
             )

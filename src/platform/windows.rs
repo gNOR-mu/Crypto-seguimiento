@@ -628,6 +628,7 @@ impl TrayController {
         let safe_tip = truncate_utf16(initial_tooltip, MAX_WINDOWS_TOOLTIP_UTF16);
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .with_tooltip(safe_tip)
             .with_icon(icon)
             .build()

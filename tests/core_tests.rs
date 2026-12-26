@@ -1066,8 +1066,8 @@ fn tray_tooltip_shows_unrealized_pnl_only_when_holding_asset() {
         utf16_len(&tip)
     );
     assert!(
-        tip.contains("G/P +$10.000 (+16.67%)"),
-        "debe mostrar G/P no realizada para UNI; recibido: {tip}"
+        tip.contains("🟢 G/P +$10.000 (+16.67%)"),
+        "debe mostrar G/P positiva con indicador verde para UNI; recibido: {tip}"
     );
     let btc_line = tip
         .lines()
@@ -1076,6 +1076,17 @@ fn tray_tooltip_shows_unrealized_pnl_only_when_holding_asset() {
     assert!(
         !btc_line.contains("G/P"),
         "no debe mostrar G/P si no tiene holdings de BTC; recibido: {btc_line}"
+    );
+
+    // Pérdida no realizada debe mostrar indicador rojo.
+    latest.get_mut("uniswap").unwrap().price_clp = dec("5000");
+    let loss_summary = portfolio::calculate(&assets, &txs, &latest);
+    let loss_tip =
+        format_tray_tooltip_with_positions(&assets, &latest, &loss_summary.positions, Some(now));
+    assert!(utf16_len(&loss_tip) <= MAX_WINDOWS_TOOLTIP_UTF16);
+    assert!(
+        loss_tip.contains("🔴 G/P -$10.000 (-16.67%)"),
+        "debe mostrar G/P negativa con indicador rojo para UNI; recibido: {loss_tip}"
     );
 }
 

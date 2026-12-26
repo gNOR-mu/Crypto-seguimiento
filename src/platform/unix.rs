@@ -495,6 +495,7 @@ mod tray_impl {
 
             let tray = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
+                .with_menu_on_left_click(false)
                 .with_tooltip(initial_tooltip)
                 .with_icon(icon)
                 .build()
