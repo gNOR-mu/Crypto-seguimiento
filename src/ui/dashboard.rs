@@ -6,7 +6,8 @@ use egui_extras::{Column, TableBuilder};
 
 use crate::domain::format::{format_clp, format_qty, format_signed_pct, format_usd};
 use crate::ui::{
-    COLOR_ACCENT, COLOR_MUTED, COLOR_NEGATIVE, COLOR_WARNING, CryptoApp, metric_card, pnl_color,
+    COLOR_ACCENT, COLOR_MUTED, COLOR_NEGATIVE, COLOR_WARNING, CryptoApp, metric_cards_grid,
+    pnl_color,
 };
 
 pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
@@ -25,39 +26,36 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
     }
 
     // Tarjetas resumen del portafolio en CLP y USD.
-    ui.horizontal_wrapped(|ui| {
-        metric_card(
-            ui,
+    let cards = [
+        (
             "Valor Actual del Portafolio",
-            &format_clp(app.summary.total_current_value_clp),
-            &format_usd(app.summary.total_current_value_usd),
+            format_clp(app.summary.total_current_value_clp),
+            format_usd(app.summary.total_current_value_usd),
             COLOR_ACCENT,
-        );
-        metric_card(
-            ui,
+        ),
+        (
             "Capital Invertido (En cartera)",
-            &format_clp(app.summary.total_invested_clp),
-            "Costo acumulado + comisiones",
+            format_clp(app.summary.total_invested_clp),
+            "Costo acumulado + comisiones".to_string(),
             egui::Color32::WHITE,
-        );
-        metric_card(
-            ui,
+        ),
+        (
             "Ganancia / Pérdida No Realizada",
-            &format_clp(app.summary.total_unrealized_pnl_clp),
-            &format_signed_pct(app.summary.total_unrealized_pnl_pct),
+            format_clp(app.summary.total_unrealized_pnl_clp),
+            format_signed_pct(app.summary.total_unrealized_pnl_pct),
             pnl_color(app.summary.total_unrealized_pnl_clp),
-        );
-        metric_card(
-            ui,
+        ),
+        (
             "Ganancia / Pérdida Realizada",
-            &format_clp(app.summary.total_realized_pnl_clp),
-            &format!(
+            format_clp(app.summary.total_realized_pnl_clp),
+            format!(
                 "P&L Neto Total: {}",
                 format_clp(app.summary.total_net_pnl_clp)
             ),
             pnl_color(app.summary.total_realized_pnl_clp),
-        );
-    });
+        ),
+    ];
+    metric_cards_grid(ui, &cards);
 
     ui.add_space(12.0);
     ui.horizontal(|ui| {

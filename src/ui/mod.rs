@@ -1314,23 +1314,52 @@ pub(crate) fn metric_card(
     secondary: &str,
     accent: egui::Color32,
 ) {
+    let card_width = ui.available_width();
     egui::Frame::group(ui.style())
         .inner_margin(egui::Margin::same(10))
         .corner_radius(egui::CornerRadius::same(6))
         .show(ui, |ui| {
-            ui.set_min_width(210.0);
-            ui.label(egui::RichText::new(title).color(COLOR_MUTED).small());
-            ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new(primary)
-                    .size(18.0)
-                    .strong()
-                    .color(accent),
-            );
-            if !secondary.is_empty() {
-                ui.label(egui::RichText::new(secondary).color(COLOR_MUTED).small());
+            ui.set_width((card_width - 22.0).max(160.0));
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new(title).color(COLOR_MUTED).small());
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(primary)
+                        .size(18.0)
+                        .strong()
+                        .color(accent),
+                );
+                ui.add_space(2.0);
+                let sub = if secondary.is_empty() { " " } else { secondary };
+                ui.label(egui::RichText::new(sub).color(COLOR_MUTED).small());
+            });
+        });
+}
+
+/// Dibuja una fila (o grilla 2×2 en ventanas estrechas) de tarjetas métricas de ancho uniforme,
+/// evitando desbordamientos horizontales y manteniendo coherencia entre Resumen y Simulador.
+pub(crate) fn metric_cards_grid(
+    ui: &mut egui::Ui,
+    cards: &[(&str, String, String, egui::Color32)],
+) {
+    if cards.is_empty() {
+        return;
+    }
+    let cols_per_row = if ui.available_width() >= 780.0 {
+        cards.len().min(4)
+    } else {
+        cards.len().min(2)
+    };
+    for (row_idx, row) in cards.chunks(cols_per_row).enumerate() {
+        if row_idx > 0 {
+            ui.add_space(8.0);
+        }
+        ui.columns(cols_per_row, |cols| {
+            for (idx, (title, primary, secondary, accent)) in row.iter().enumerate() {
+                metric_card(&mut cols[idx], title, primary, secondary, *accent);
             }
         });
+    }
 }
 
 fn configure_visuals(ctx: &egui::Context) {

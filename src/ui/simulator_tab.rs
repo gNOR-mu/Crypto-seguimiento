@@ -9,12 +9,11 @@ use crate::domain::format::{
 };
 use crate::domain::{Currency, SaleSimulationInput};
 use crate::portfolio;
-use crate::ui::{COLOR_ACCENT, COLOR_MUTED, COLOR_WARNING, CryptoApp, metric_card, pnl_color};
+use crate::ui::{
+    COLOR_ACCENT, COLOR_MUTED, COLOR_WARNING, CryptoApp, metric_cards_grid, pnl_color,
+};
 
 pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
-    ui.heading("Simulador de venta (\"¿Cuánto gano en CLP si vendo a precio X?\")");
-    ui.add_space(6.0);
-
     let pos = app
         .summary
         .positions
@@ -22,12 +21,37 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
         .find(|p| p.asset.id == app.sim_form.asset_id)
         .cloned();
 
+    // 1. Panel de parámetros (mismo estilo de encabezado ancho completo que Portafolio y Alertas).
     egui::Frame::group(ui.style())
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("Simulador de venta");
+                ui.label(
+                    egui::RichText::new("(\"¿Cuánto gano en CLP si vendo a precio X?\")")
+                        .color(COLOR_MUTED)
+                        .small(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(ref p) = pos {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Saldo actual: {} {} | Costo prom: {}",
+                                format_qty(p.holdings),
+                                p.asset.symbol,
+                                format_clp(p.avg_cost_clp)
+                            ))
+                            .color(COLOR_MUTED)
+                            .small(),
+                        );
+                    }
+                });
+            });
+
+            ui.add_space(6.0);
             egui::Grid::new("simulator_grid")
-                .num_columns(4)
-                .spacing([12.0, 8.0])
+                .num_columns(6)
+                .spacing([10.0, 6.0])
                 .show(ui, |ui| {
                     ui.label("Moneda:");
                     let selected_label = app.asset_label(&app.sim_form.asset_id);
@@ -42,20 +66,6 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                                 );
                             }
                         });
-
-                    if let Some(ref p) = pos {
-                        ui.label("Tu saldo actual:");
-                        ui.label(format!(
-                            "{} {} (Costo prom: {})",
-                            format_qty(p.holdings),
-                            p.asset.symbol,
-                            format_clp(p.avg_cost_clp)
-                        ));
-                    } else {
-                        ui.label("");
-                        ui.label("");
-                    }
-                    ui.end_row();
 
                     ui.label("Cantidad a vender:");
                     ui.horizontal(|ui| {
@@ -83,7 +93,7 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                         ui.add(
                             egui::TextEdit::singleline(&mut app.sim_form.target_price_str)
                                 .hint_text("ej. 8500")
-                                .desired_width(110.0),
+                                .desired_width(105.0),
                         );
                         ui.selectable_value(&mut app.sim_form.currency, Currency::Clp, "CLP");
                         ui.selectable_value(&mut app.sim_form.currency, Currency::Usd, "USD");
@@ -111,25 +121,27 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.sim_form.fee_fixed_clp_str)
                             .hint_text("0")
-                            .desired_width(90.0),
+                            .desired_width(110.0),
                     );
-                    ui.end_row();
 
                     if app.sim_form.currency == Currency::Usd {
-                        ui.label("Tipo cambio USD/CLP (opc.):");
+                        ui.label("Tipo cambio USD/CLP:");
                         ui.add(
                             egui::TextEdit::singleline(&mut app.sim_form.usd_clp_rate_str)
                                 .hint_text("auto desde última cotización")
-                                .desired_width(170.0),
+                                .desired_width(150.0),
                         );
+                    } else {
                         ui.label("");
                         ui.label("");
-                        ui.end_row();
                     }
+                    ui.end_row();
                 });
         });
 
     ui.add_space(12.0);
+    ui.heading("Resultado estimado");
+    ui.add_space(6.0);
 
     let Some(pos) = pos else {
         ui.label("Selecciona una moneda válida.");
@@ -192,41 +204,37 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                         ui.add_space(6.0);
                     }
 
-                    ui.horizontal_wrapped(|ui| {
-                        metric_card(
-                            ui,
+                    let cards = [
+                        (
                             "Neto a Recibir en CLP",
-                            &format_clp(res.net_proceeds_clp),
-                            &format!(
-                                "Bruto: {} — Comisión: {}",
+                            format_clp(res.net_proceeds_clp),
+                            format!(
+                                "Bruto: {} | Comisión: {}",
                                 format_clp(res.gross_proceeds_clp),
                                 format_clp(res.estimated_fee_clp)
                             ),
                             COLOR_ACCENT,
-                        );
-                        metric_card(
-                            ui,
+                        ),
+                        (
                             "Ganancia / Pérdida Neta Estimada",
-                            &format_clp(res.net_profit_clp),
-                            &format_signed_pct(res.net_profit_pct),
+                            format_clp(res.net_profit_clp),
+                            format_signed_pct(res.net_profit_pct),
                             pnl_color(res.net_profit_clp),
-                        );
-                        metric_card(
-                            ui,
+                        ),
+                        (
                             "Costo Proporcional (DCA)",
-                            &format_clp(res.proportional_cost_clp),
-                            &format!("Precio simulado: {}", format_clp(res.effective_price_clp)),
+                            format_clp(res.proportional_cost_clp),
+                            format!("Precio simulado: {}", format_clp(res.effective_price_clp)),
                             egui::Color32::WHITE,
-                        );
-                        metric_card(
-                            ui,
+                        ),
+                        (
                             "Saldo Restante Tras Venta",
-                            &format!(
+                            format!(
                                 "{} {}",
                                 format_qty(res.remaining_holdings),
                                 pos.asset.symbol
                             ),
-                            &format!(
+                            format!(
                                 "Precio actual: {}",
                                 if pos.has_price {
                                     format!(
@@ -239,8 +247,9 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                                 }
                             ),
                             COLOR_MUTED,
-                        );
-                    });
+                        ),
+                    ];
+                    metric_cards_grid(ui, &cards);
                 }
                 Err(err) => {
                     ui.label(egui::RichText::new(err).color(COLOR_WARNING));
