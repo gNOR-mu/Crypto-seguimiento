@@ -4,6 +4,7 @@
 mod alerts_tab;
 mod dashboard;
 mod history_tab;
+pub mod lifecycle;
 mod portfolio_tab;
 mod settings_tab;
 mod simulator_tab;
@@ -270,38 +271,21 @@ impl CryptoApp {
             "Crypto Seguimiento - Iniciando...",
             settings.alerts_paused,
             Arc::new(move |action| {
-                match action {
-                    TrayAction::OpenWindow => {
-                        if let Some(hwnd) = native_window {
-                            hwnd.show_and_focus();
-                        }
-                        tray_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        tray_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                        tray_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                    TrayAction::RefreshNow => {
+                let wake_ops = EguiWindowWakeOps {
+                    ctx: &tray_ctx,
+                    native: native_window,
+                };
+                lifecycle::handle_tray_callback(
+                    action,
+                    &wake_ops,
+                    &tray_force_close,
+                    &tray_store,
+                    &|cmd| {
                         if let Some(tx) = tray_poller_cmd.get() {
-                            let _ = tx.send(PollerCommand::RefreshNow);
+                            let _ = tx.send(cmd);
                         }
-                    }
-                    TrayAction::ToggleAlerts => {
-                        if let Ok(mut cfg) = tray_store.get_settings() {
-                            cfg.alerts_paused = !cfg.alerts_paused;
-                            let _ = tray_store.save_settings(&cfg);
-                        }
-                    }
-                    TrayAction::Quit => {
-                        tray_force_close.store(true, Ordering::SeqCst);
-                        if let Some(tx) = tray_poller_cmd.get() {
-                            let _ = tx.send(PollerCommand::Stop);
-                        }
-                        if let Some(hwnd) = native_window {
-                            hwnd.request_close();
-                        }
-                        tray_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                }
-                tray_ctx.request_repaint();
+                    },
+                );
             }),
         )
         .ok();
@@ -566,24 +550,56 @@ impl CryptoApp {
     }
 
     fn handle_close_intercept(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) {
-            return;
-        }
-        let exiting = self.allow_close
-            || self.force_close.load(Ordering::SeqCst)
-            || !self.settings.minimize_to_tray
-            || self.tray.is_none();
-
-        if exiting {
-            self.shutdown_resources();
-        } else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if let Some(hwnd) = self.native_window {
-                hwnd.hide();
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        let decision = lifecycle::resolve_close_decision(
+            ctx.input(|i| i.viewport().close_requested()),
+            self.allow_close,
+            self.force_close.load(Ordering::SeqCst),
+            self.settings.minimize_to_tray,
+            self.tray.is_some(),
+        );
+        match decision {
+            lifecycle::CloseDecision::None => {}
+            lifecycle::CloseDecision::ExitProcess => {
+                self.shutdown_resources();
+            }
+            lifecycle::CloseDecision::HideToTray => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if let Some(hwnd) = self.native_window {
+                    hwnd.hide();
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
             }
         }
+    }
+}
+
+struct EguiWindowWakeOps<'a> {
+    ctx: &'a egui::Context,
+    native: Option<NativeWindowHandle>,
+}
+
+impl lifecycle::WindowWakeOps for EguiWindowWakeOps<'_> {
+    fn show_and_focus(&self) {
+        if let Some(hwnd) = self.native {
+            hwnd.show_and_focus();
+        }
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn request_close(&self) {
+        if let Some(hwnd) = self.native {
+            hwnd.request_close();
+        }
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn request_repaint(&self) {
+        self.ctx.request_repaint();
     }
 }
 

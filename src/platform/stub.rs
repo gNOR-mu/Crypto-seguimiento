@@ -92,6 +92,13 @@ impl TrayTooltipHandle {
             *guard = text.to_string();
         }
     }
+
+    pub fn last_tooltip(&self) -> String {
+        self.last_tooltip
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// Stub sin efectos visuales del System Tray fuera de Windows.

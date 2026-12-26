@@ -693,3 +693,221 @@ fn resolve_transaction_amounts_computes_quantity_from_clp_total_and_unit_price()
         portfolio::resolve_transaction_amounts(None, Some(dec("0")), Some(dec("100000"))).is_err()
     );
 }
+
+#[test]
+fn window_close_decision_respects_background_setting_force_close_and_tray_presence() {
+    use crypto_seguimiento::ui::lifecycle::{CloseDecision, resolve_close_decision};
+
+    // Sin solicitud de cierre -> None.
+    assert_eq!(
+        resolve_close_decision(false, false, false, true, true),
+        CloseDecision::None
+    );
+
+    // Con "seguir ejecutando al cerrar" activo y tray disponible -> ocultar en bandeja.
+    assert_eq!(
+        resolve_close_decision(true, false, false, true, true),
+        CloseDecision::HideToTray
+    );
+
+    // Con "seguir ejecutando al cerrar" desactivado -> terminar proceso al cerrar (X).
+    assert_eq!(
+        resolve_close_decision(true, false, false, false, true),
+        CloseDecision::ExitProcess
+    );
+
+    // Al pulsar "Salir" desde el tray (force_close = true), debe salir aunque minimize_to_tray sea true.
+    assert_eq!(
+        resolve_close_decision(true, false, true, true, true),
+        CloseDecision::ExitProcess
+    );
+
+    // Si no hay System Tray disponible, nunca debe ocultarse sin salida posible.
+    assert_eq!(
+        resolve_close_decision(true, false, false, true, false),
+        CloseDecision::ExitProcess
+    );
+}
+
+#[test]
+fn hidden_tray_actions_restore_window_toggle_alerts_refresh_and_quit_cleanly() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use crypto_seguimiento::platform::TrayAction;
+    use crypto_seguimiento::poller::PollerCommand;
+    use crypto_seguimiento::ui::lifecycle::{
+        CloseDecision, WindowWakeOps, handle_tray_callback, resolve_close_decision,
+    };
+
+    struct MockWindowOps {
+        shown: AtomicUsize,
+        close_requested: AtomicUsize,
+        repaints: AtomicUsize,
+    }
+
+    impl WindowWakeOps for MockWindowOps {
+        fn show_and_focus(&self) {
+            self.shown.fetch_add(1, Ordering::SeqCst);
+        }
+        fn request_close(&self) {
+            self.close_requested.fetch_add(1, Ordering::SeqCst);
+        }
+        fn request_repaint(&self) {
+            self.repaints.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let store = Store::open_in_memory().unwrap();
+    let force_close = AtomicBool::new(false);
+    let win = MockWindowOps {
+        shown: AtomicUsize::new(0),
+        close_requested: AtomicUsize::new(0),
+        repaints: AtomicUsize::new(0),
+    };
+    let sent_cmds: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let send_poller = |cmd: PollerCommand| {
+        let tag = match cmd {
+            PollerCommand::RefreshNow => "refresh",
+            PollerCommand::SetInterval(_) => "interval",
+            PollerCommand::Stop => "stop",
+        };
+        sent_cmds.lock().unwrap().push(tag);
+    };
+
+    // 1. Abrir ventana desde bandeja estando oculta -> llama show_and_focus + repaint.
+    handle_tray_callback(
+        TrayAction::OpenWindow,
+        &win,
+        &force_close,
+        &store,
+        &send_poller,
+    );
+    assert_eq!(win.shown.load(Ordering::SeqCst), 1);
+    assert!(!force_close.load(Ordering::SeqCst));
+
+    // 2. Actualizar precios desde bandeja estando oculta -> envía RefreshNow al poller.
+    handle_tray_callback(
+        TrayAction::RefreshNow,
+        &win,
+        &force_close,
+        &store,
+        &send_poller,
+    );
+    assert_eq!(*sent_cmds.lock().unwrap(), vec!["refresh"]);
+
+    // 3. Pausar alertas desde bandeja estando oculta -> persiste inmediatamente en SQLite.
+    assert!(!store.get_settings().unwrap().alerts_paused);
+    handle_tray_callback(
+        TrayAction::ToggleAlerts,
+        &win,
+        &force_close,
+        &store,
+        &send_poller,
+    );
+    assert!(store.get_settings().unwrap().alerts_paused);
+
+    // 4. Salir desde bandeja estando oculta -> marca force_close, detiene poller, pide cierre
+    //    y la decisión de cierre resultante es ExitProcess (no HideToTray).
+    handle_tray_callback(TrayAction::Quit, &win, &force_close, &store, &send_poller);
+    assert!(force_close.load(Ordering::SeqCst));
+    assert_eq!(win.close_requested.load(Ordering::SeqCst), 1);
+    assert_eq!(*sent_cmds.lock().unwrap(), vec!["refresh", "stop"]);
+    assert_eq!(
+        resolve_close_decision(true, false, force_close.load(Ordering::SeqCst), true, true),
+        CloseDecision::ExitProcess
+    );
+    assert_eq!(win.repaints.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn embedded_app_icon_is_optimized_and_decodes_cleanly_at_all_target_sizes() {
+    use crypto_seguimiento::platform::{
+        APP_ICON_PNG, load_app_icon_rgba, load_app_icon_rgba_resized,
+    };
+
+    // build.rs optimiza assets/icon.png (4.5 MB, 2048x2048) a 256x256 PNG compacto.
+    assert!(!APP_ICON_PNG.is_empty());
+    assert!(
+        APP_ICON_PNG.len() < 512 * 1024,
+        "el ícono runtime embebido debería pesar < 512 KB, pesa {} bytes",
+        APP_ICON_PNG.len()
+    );
+
+    let (orig_rgba, w, h) = load_app_icon_rgba().expect("decodificar ícono runtime");
+    assert_eq!((w, h), (256, 256));
+    assert_eq!(orig_rgba.len(), (256 * 256 * 4) as usize);
+
+    // Tamaño para bandeja del sistema y cabecera UI (64x64).
+    let (tray_rgba, tw, th) = load_app_icon_rgba_resized(64).expect("redimensionar a 64x64");
+    assert_eq!((tw, th), (64, 64));
+    assert_eq!(tray_rgba.len(), (64 * 64 * 4) as usize);
+}
+
+#[test]
+fn ui_scale_settings_clamp_out_of_bounds_values() {
+    use crypto_seguimiento::domain::{MAX_UI_SCALE_PCT, MIN_UI_SCALE_PCT};
+
+    let store = Store::open_in_memory().unwrap();
+
+    // Valor demasiado bajo -> acotado a MIN_UI_SCALE_PCT (80%).
+    let low = Settings {
+        ui_scale_pct: 20,
+        ..Settings::default()
+    };
+    store.save_settings(&low).unwrap();
+    let loaded_low = store.get_settings().unwrap();
+    assert_eq!(loaded_low.ui_scale_pct, MIN_UI_SCALE_PCT);
+    assert!((loaded_low.ui_scale_factor() - 0.80).abs() < f32::EPSILON);
+
+    // Valor demasiado alto -> acotado a MAX_UI_SCALE_PCT (200%).
+    let high = Settings {
+        ui_scale_pct: 999,
+        ..Settings::default()
+    };
+    store.save_settings(&high).unwrap();
+    let loaded_high = store.get_settings().unwrap();
+    assert_eq!(loaded_high.ui_scale_pct, MAX_UI_SCALE_PCT);
+    assert!((loaded_high.ui_scale_factor() - 2.00).abs() < f32::EPSILON);
+}
+
+#[cfg(not(target_os = "windows"))]
+#[test]
+fn poller_background_loop_updates_tray_tooltip_without_ui_frames() {
+    use std::sync::mpsc;
+    use std::time::Duration as StdDuration;
+
+    use crypto_seguimiento::platform::TrayTooltipHandle;
+    use crypto_seguimiento::poller::PollerHandle;
+
+    let store = Store::open_in_memory().unwrap();
+    let registry = ProviderRegistry::new();
+    registry.register(Arc::new(MockProvider {
+        price_clp: dec("7350"),
+        price_usd: dec("7.75"),
+    }));
+
+    let tooltip_handle = TrayTooltipHandle::default();
+    let (tx, rx) = mpsc::channel();
+    let mut handle = PollerHandle::start(
+        store,
+        registry,
+        10,
+        tx,
+        Some(tooltip_handle.clone()),
+        Arc::new(|| {}),
+    );
+
+    // Esperar el primer ciclo automático del hilo en segundo plano.
+    let update = rx
+        .recv_timeout(StdDuration::from_secs(5))
+        .expect("el poller debe completar el ciclo inicial");
+    assert!(update.error.is_none());
+
+    let tip = tooltip_handle.last_tooltip();
+    assert!(
+        tip.contains("UNI: $7.350 CLP ($7.75)"),
+        "el tooltip del tray debe actualizarse en segundo plano sin UI; recibido: {tip}"
+    );
+    handle.stop();
+}

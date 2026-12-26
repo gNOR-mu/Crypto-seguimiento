@@ -1,0 +1,74 @@
+//! Lógica pura y testeable del ciclo de vida de ventana y despacho de acciones
+//! del System Tray (ocultar a bandeja, restaurar ventana oculta y cierre forzado).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::platform::TrayAction;
+use crate::poller::PollerCommand;
+use crate::storage::Store;
+
+/// Decisión tomada cuando Windows / `eframe` solicita cerrar la ventana principal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseDecision {
+    /// No hay solicitud de cierre pendiente.
+    None,
+    /// Cancelar cierre y ocultar la ventana en la bandeja del sistema.
+    HideToTray,
+    /// Liberar recursos (tray, poller, instancia única) y terminar el proceso.
+    ExitProcess,
+}
+
+/// Determina si una solicitud de cierre debe ocultar la app en la bandeja o terminar el proceso.
+pub fn resolve_close_decision(
+    close_requested: bool,
+    allow_close: bool,
+    force_close: bool,
+    minimize_to_tray: bool,
+    has_tray: bool,
+) -> CloseDecision {
+    if !close_requested {
+        return CloseDecision::None;
+    }
+    if allow_close || force_close || !minimize_to_tray || !has_tray {
+        CloseDecision::ExitProcess
+    } else {
+        CloseDecision::HideToTray
+    }
+}
+
+/// Operaciones nativas de ventana abstraídas para poder probar restauración/cierre sin GPU ni Win32.
+pub trait WindowWakeOps {
+    fn show_and_focus(&self);
+    fn request_close(&self);
+    fn request_repaint(&self);
+}
+
+/// Ejecuta de inmediato el efecto de una acción del System Tray (incluso con ventana `SW_HIDE`).
+pub fn handle_tray_callback(
+    action: TrayAction,
+    window: &dyn WindowWakeOps,
+    force_close: &AtomicBool,
+    store: &Store,
+    send_poller: &dyn Fn(PollerCommand),
+) {
+    match action {
+        TrayAction::OpenWindow => {
+            window.show_and_focus();
+        }
+        TrayAction::RefreshNow => {
+            send_poller(PollerCommand::RefreshNow);
+        }
+        TrayAction::ToggleAlerts => {
+            if let Ok(mut cfg) = store.get_settings() {
+                cfg.alerts_paused = !cfg.alerts_paused;
+                let _ = store.save_settings(&cfg);
+            }
+        }
+        TrayAction::Quit => {
+            force_close.store(true, Ordering::SeqCst);
+            send_poller(PollerCommand::Stop);
+            window.request_close();
+        }
+    }
+    window.request_repaint();
+}
