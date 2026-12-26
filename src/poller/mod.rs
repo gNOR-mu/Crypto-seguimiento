@@ -11,6 +11,8 @@ use chrono::{DateTime, Utc};
 
 use crate::alerts::{self, TriggeredAlert};
 use crate::domain::{AlertEvent, PriceQuote};
+use crate::platform::TrayTooltipHandle;
+use crate::platform::tooltip::format_tray_tooltip;
 use crate::portfolio;
 use crate::provider::ProviderRegistry;
 use crate::storage::Store;
@@ -69,6 +71,7 @@ impl PollerHandle {
         registry: ProviderRegistry,
         interval_minutes: u64,
         update_tx: Sender<PollUpdate>,
+        tooltip_handle: Option<TrayTooltipHandle>,
         wake_ui: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         let initial_interval = interval_minutes.max(1);
@@ -86,6 +89,7 @@ impl PollerHandle {
                     status_bg,
                     cmd_rx,
                     update_tx,
+                    tooltip_handle,
                     wake_ui,
                 );
             })
@@ -96,6 +100,11 @@ impl PollerHandle {
             status,
             join: Some(join),
         }
+    }
+
+    /// Retorna un clon del canal de comandos para permitir acciones desde la bandeja aunque la ventana esté oculta.
+    pub fn command_sender(&self) -> Sender<PollerCommand> {
+        self.cmd_tx.clone()
     }
 
     /// Solicita una actualización inmediata sin esperar al próximo intervalo.
@@ -141,6 +150,7 @@ impl Drop for PollerHandle {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn poller_loop(
     store: Store,
     registry: ProviderRegistry,
@@ -148,11 +158,13 @@ fn poller_loop(
     status: Arc<RwLock<PollerStatus>>,
     cmd_rx: Receiver<PollerCommand>,
     update_tx: Sender<PollUpdate>,
+    tooltip_handle: Option<TrayTooltipHandle>,
     wake_ui: Arc<dyn Fn() + Send + Sync>,
 ) {
     // Primera actualización inmediata al arrancar la app.
     let first = execute_cycle(&store, &registry, interval_minutes, &status);
     dispatch_notifications(&first);
+    sync_background_tooltip(&store, &first, tooltip_handle.as_ref());
     let _ = update_tx.send(first);
     wake_ui();
 
@@ -172,10 +184,25 @@ fn poller_loop(
             Ok(PollerCommand::RefreshNow) | Err(RecvTimeoutError::Timeout) => {
                 let update = execute_cycle(&store, &registry, interval_minutes, &status);
                 dispatch_notifications(&update);
+                sync_background_tooltip(&store, &update, tooltip_handle.as_ref());
                 let _ = update_tx.send(update);
                 wake_ui();
             }
         }
+    }
+}
+
+fn sync_background_tooltip(
+    store: &Store,
+    update: &PollUpdate,
+    tooltip_handle: Option<&TrayTooltipHandle>,
+) {
+    let Some(handle) = tooltip_handle else {
+        return;
+    };
+    if let (Ok(assets), Ok(latest)) = (store.list_assets(false), store.get_latest_prices()) {
+        let tip = format_tray_tooltip(&assets, &latest, update.status.last_success_at);
+        handle.set_tooltip(&tip);
     }
 }
 

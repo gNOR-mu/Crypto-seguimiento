@@ -9,9 +9,9 @@ mod settings_tab;
 mod simulator_tab;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Local, Utc};
 use eframe::egui;
@@ -24,9 +24,9 @@ use crate::domain::{
 };
 use crate::platform::tooltip::format_tray_tooltip;
 use crate::platform::{
-    SingleInstanceGuard, TrayAction, TrayController, load_app_icon_rgba_resized,
+    NativeWindowHandle, SingleInstanceGuard, TrayAction, TrayController, load_app_icon_rgba_resized,
 };
-use crate::poller::{PollUpdate, PollerHandle, PollerStatus};
+use crate::poller::{PollUpdate, PollerCommand, PollerHandle, PollerStatus};
 use crate::portfolio;
 use crate::provider::ProviderRegistry;
 use crate::provider::coingecko::CoinGeckoProvider;
@@ -193,6 +193,7 @@ pub struct CryptoApp {
     poll_rx: Receiver<PollUpdate>,
     tray: Option<TrayController>,
     single_instance: Option<SingleInstanceGuard>,
+    native_window: Option<NativeWindowHandle>,
     app_icon_tex: Option<egui::TextureHandle>,
     force_close: Arc<AtomicBool>,
     allow_close: bool,
@@ -233,6 +234,8 @@ impl CryptoApp {
         let settings = store.get_settings().unwrap_or_default();
         cc.egui_ctx.set_zoom_factor(settings.ui_scale_factor());
 
+        let native_window = NativeWindowHandle::from_creation_context(cc);
+
         let app_icon_tex = load_app_icon_rgba_resized(64).map(|(rgba, w, h)| {
             let color_img =
                 egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
@@ -242,11 +245,16 @@ impl CryptoApp {
 
         let (poll_tx, poll_rx) = mpsc::channel();
         let force_close = Arc::new(AtomicBool::new(false));
+        let poller_cmd_slot: Arc<OnceLock<Sender<PollerCommand>>> = Arc::new(OnceLock::new());
 
-        // Si el usuario abre el .exe nuevamente mientras ya corre, restaurar esta ventana.
+        // Si el usuario abre el .exe nuevamente mientras ya corre (incluso oculto en bandeja),
+        // restaurar y enfocar esta ventana directamente vía Win32 HWND + egui.
         if let Some(ref mut guard) = single_instance {
             let show_ctx = cc.egui_ctx.clone();
             guard.start_show_listener(Arc::new(move || {
+                if let Some(hwnd) = native_window {
+                    hwnd.show_and_focus();
+                }
                 show_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 show_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 show_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -254,37 +262,61 @@ impl CryptoApp {
             }));
         }
 
-        let wake_ctx = cc.egui_ctx.clone();
-        let poller = PollerHandle::start(
-            store.clone(),
-            registry.clone(),
-            settings.poll_interval_minutes,
-            poll_tx,
-            Arc::new(move || wake_ctx.request_repaint()),
-        );
-
         let tray_ctx = cc.egui_ctx.clone();
         let tray_force_close = Arc::clone(&force_close);
+        let tray_poller_cmd = Arc::clone(&poller_cmd_slot);
+        let tray_store = store.clone();
         let tray = TrayController::new(
             "Crypto Seguimiento - Iniciando...",
             settings.alerts_paused,
             Arc::new(move |action| {
                 match action {
                     TrayAction::OpenWindow => {
+                        if let Some(hwnd) = native_window {
+                            hwnd.show_and_focus();
+                        }
                         tray_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                         tray_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         tray_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
+                    TrayAction::RefreshNow => {
+                        if let Some(tx) = tray_poller_cmd.get() {
+                            let _ = tx.send(PollerCommand::RefreshNow);
+                        }
+                    }
+                    TrayAction::ToggleAlerts => {
+                        if let Ok(mut cfg) = tray_store.get_settings() {
+                            cfg.alerts_paused = !cfg.alerts_paused;
+                            let _ = tray_store.save_settings(&cfg);
+                        }
+                    }
                     TrayAction::Quit => {
                         tray_force_close.store(true, Ordering::SeqCst);
+                        if let Some(tx) = tray_poller_cmd.get() {
+                            let _ = tx.send(PollerCommand::Stop);
+                        }
+                        if let Some(hwnd) = native_window {
+                            hwnd.request_close();
+                        }
                         tray_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                    TrayAction::RefreshNow | TrayAction::ToggleAlerts => {}
                 }
                 tray_ctx.request_repaint();
             }),
         )
         .ok();
+
+        let tooltip_handle = tray.as_ref().map(TrayController::tooltip_handle);
+        let wake_ctx = cc.egui_ctx.clone();
+        let poller = PollerHandle::start(
+            store.clone(),
+            registry.clone(),
+            settings.poll_interval_minutes,
+            poll_tx,
+            tooltip_handle,
+            Arc::new(move || wake_ctx.request_repaint()),
+        );
+        let _ = poller_cmd_slot.set(poller.command_sender());
 
         let poller_status = poller.status();
         let settings_form = SettingsFormState {
@@ -312,6 +344,7 @@ impl CryptoApp {
             poll_rx,
             tray,
             single_instance,
+            native_window,
             app_icon_tex,
             force_close,
             allow_close: false,
@@ -493,16 +526,28 @@ impl CryptoApp {
         for action in tray_actions {
             match action {
                 TrayAction::OpenWindow => {
+                    if let Some(hwnd) = self.native_window {
+                        hwnd.show_and_focus();
+                    }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
                 TrayAction::RefreshNow => {
-                    self.poller.refresh_now();
                     self.set_info("Actualizando precios...");
                 }
                 TrayAction::ToggleAlerts => {
-                    self.toggle_alerts_paused();
+                    if let Ok(cfg) = self.store.get_settings() {
+                        self.settings.alerts_paused = cfg.alerts_paused;
+                    }
+                    if let Some(ref tray) = self.tray {
+                        tray.set_alerts_paused(self.settings.alerts_paused);
+                    }
+                    if self.settings.alerts_paused {
+                        self.set_info("Alertas pausadas globalmente.");
+                    } else {
+                        self.set_info("Alertas reanudadas.");
+                    }
                 }
                 TrayAction::Quit => {
                     self.shutdown_resources();
@@ -533,7 +578,11 @@ impl CryptoApp {
             self.shutdown_resources();
         } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if let Some(hwnd) = self.native_window {
+                hwnd.hide();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
         }
     }
 }

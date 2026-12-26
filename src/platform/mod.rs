@@ -12,16 +12,16 @@ use image::imageops::FilterType;
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{
-    SingleInstanceGuard, TrayController, autostart_supported, is_autostart_enabled,
-    send_notification, set_autostart,
+    NativeWindowHandle, SingleInstanceGuard, TrayController, TrayTooltipHandle,
+    autostart_supported, is_autostart_enabled, send_notification, set_autostart,
 };
 
 #[cfg(not(target_os = "windows"))]
 mod stub;
 #[cfg(not(target_os = "windows"))]
 pub use stub::{
-    SingleInstanceGuard, TrayController, autostart_supported, is_autostart_enabled,
-    send_notification, set_autostart,
+    NativeWindowHandle, SingleInstanceGuard, TrayController, TrayTooltipHandle,
+    autostart_supported, is_autostart_enabled, send_notification, set_autostart,
 };
 
 /// Acciones disparadas por el usuario desde el ícono o menú del System Tray.

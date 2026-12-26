@@ -128,5 +128,10 @@ cargo fmt --check
 
 ## Aviso importante
 
-> **Proyecto *vibecodeado* y sin auditoría de código:** Esta aplicación fue desarrollada mediante *vibecoding* con asistencia de inteligencia artificial y **su código fuente no ha sido auditado** (ni a nivel de seguridad, ni financiero/tributario). Úsala bajo tu propia responsabilidad y verifica siempre tus cifras antes de tomar decisiones financieras.
+> **Proyecto *vibecodeado*, sin auditoría, NO apto para finanzas ni seguridad criptográfica:**
+> - Esta aplicación fue desarrollada mediante *vibecoding* con asistencia de inteligencia artificial y **su código fuente no ha sido auditado**.
+> - **No es apta para uso en finanzas** (inversión, trading, contabilidad, control tributario ni gestión de capital real) y **no debe utilizarse con fines financieros**.
+> - **No está pensada ni diseñada para ser criptográficamente segura** y **no debe emplearse con fines de seguridad criptográfica** ni para almacenar claves privadas, frases semilla o información sensible.
+> - Su uso es estrictamente experimental/educativo y bajo total responsabilidad del usuario.
+
 

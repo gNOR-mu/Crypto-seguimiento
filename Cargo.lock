@@ -883,6 +883,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "image",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "rusqlite",

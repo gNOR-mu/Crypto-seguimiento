@@ -1,24 +1,30 @@
 //! Integración nativa para Windows 10/11:
 //! - Instancia única vía Named Mutex + Named Event Win32 (trae al frente la ventana existente).
-//! - Bandeja del sistema (`tray-icon`) con *tooltip* dinámico de precios al pasar el mouse.
+//! - Control directo del `HWND` Win32 para restaurar/cerrar la ventana incluso cuando está `SW_HIDE`.
+//! - Bandeja del sistema (`tray-icon`) con *tooltip* dinámico actualizable desde segundo plano.
 //! - Notificaciones Toast nativas (`winrt-notification`).
 //! - Inicio automático por usuario vía Registro `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`winreg`).
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent,
     WaitForMultipleObjects,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, PostMessageW, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow, WM_CLOSE,
 };
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
@@ -30,6 +36,65 @@ use crate::platform::{TrayAction, ensure_notification_icon_path, load_app_icon_r
 const RUN_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_VALUE_NAME: &str = "CryptoSeguimiento";
 const DEFAULT_INSTANCE_KEY: &str = "CryptoSeguimiento_v1";
+
+/// Referencia segura entre hilos al `HWND` nativo de la ventana principal en Windows.
+///
+/// Permite ocultar, restaurar/enfocar o solicitar el cierre directamente vía Win32,
+/// evitando el bloqueo de `eframe`/`winit` donde una ventana oculta (`SW_HIDE`) deja de
+/// recibir `WM_PAINT` y nunca procesa `ViewportCommand::Visible(true)` o `Close`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeWindowHandle(isize);
+
+impl NativeWindowHandle {
+    /// Extrae el `HWND` desde cualquier contexto que implemente [`HasWindowHandle`] (como `eframe::CreationContext`).
+    pub fn from_creation_context<H: HasWindowHandle>(source: &H) -> Option<Self> {
+        let handle = source.window_handle().ok()?;
+        match handle.as_raw() {
+            RawWindowHandle::Win32(win32) => Some(Self(win32.hwnd.get())),
+            _ => None,
+        }
+    }
+
+    /// Oculta la ventana principal de la pantalla y de la barra de tareas (`SW_HIDE`).
+    pub fn hide(&self) {
+        if self.0 == 0 {
+            return;
+        }
+        // SAFETY: `self.0` es un HWND válido perteneciente a este proceso.
+        unsafe {
+            ShowWindow(self.0 as HWND, SW_HIDE);
+        }
+    }
+
+    /// Muestra la ventana si estaba oculta en la bandeja, la restaura si estaba minimizada
+    /// y la trae al primer plano, disparando `WM_PAINT` para despertar a `eframe`.
+    pub fn show_and_focus(&self) {
+        if self.0 == 0 {
+            return;
+        }
+        // SAFETY: Llamadas Win32 estándar sobre el HWND de la ventana principal.
+        unsafe {
+            let hwnd = self.0 as HWND;
+            ShowWindow(hwnd, SW_SHOW);
+            ShowWindow(hwnd, SW_RESTORE);
+            let _ = BringWindowToTop(hwnd);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    /// Despierta una ventana oculta sin robar foco y le envía `WM_CLOSE` para cerrar limpiamente.
+    pub fn request_close(&self) {
+        if self.0 == 0 {
+            return;
+        }
+        // SAFETY: PostMessageW es thread-safe y encola WM_CLOSE en el bucle de mensajes del HWND.
+        unsafe {
+            let hwnd = self.0 as HWND;
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+    }
+}
 
 /// Guardia de instancia única en Windows basada en un *Named Mutex* de sesión (`Local\...`).
 ///
@@ -64,8 +129,9 @@ impl SingleInstanceGuard {
             }
 
             if GetLastError() == ERROR_ALREADY_EXISTS {
-                // Otra instancia ya está corriendo: avisarle para que muestre su ventana y salir.
+                // Otra instancia ya está corriendo: ceder permiso de primer plano, avisarle y salir.
                 CloseHandle(mutex);
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
                 let existing_ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
                 if !existing_ev.is_null() {
                     SetEvent(existing_ev);
@@ -105,7 +171,6 @@ impl SingleInstanceGuard {
                     // SAFETY: Ambos handles permanecen válidos hasta que Drop señaliza stop_h y hace join.
                     let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
                     if wait == WAIT_OBJECT_0 {
-                        // stop_event señalizado -> salir limpiamente.
                         break;
                     }
                     if wait == WAIT_OBJECT_0 + 1 {
@@ -189,7 +254,7 @@ pub fn is_autostart_enabled() -> Result<bool, String> {
     Ok(matches!(val, Ok(s) if !s.trim().is_empty()))
 }
 
-/// Envía una notificación Toast nativa de Windows 10/11.
+/// Envía una notificación Toast nativa de Windows 10/11 con el ícono de la aplicación.
 /// Es seguro llamarla desde cualquier hilo, incluso cuando la ventana está oculta en la bandeja.
 pub fn send_notification(title: &str, body: &str) -> Result<(), String> {
     let mut toast = Toast::new(Toast::POWERSHELL_APP_ID)
@@ -207,9 +272,36 @@ pub fn send_notification(title: &str, body: &str) -> Result<(), String> {
         .map_err(|e| format!("error al mostrar notificación de Windows: {e}"))
 }
 
+/// Envoltorio interno para permitir actualizar el tooltip vía `Shell_NotifyIconW` / `SendMessageW`
+/// desde el hilo del poller mientras `TrayController` garantiza que `Drop` siempre corre en el hilo principal.
+struct SendTrayIcon(TrayIcon);
+
+// SAFETY: En Windows `TrayIcon::set_tooltip` únicamente invoca `Shell_NotifyIconW` y `SendMessageW`
+// (ambas seguras entre hilos en Win32). La destrucción (`Drop`) siempre ocurre en el hilo principal
+// desde `TrayController::drop`.
+unsafe impl Send for SendTrayIcon {}
+
+/// Manejador liviano clonable para actualizar el tooltip del System Tray desde el hilo del poller
+/// incluso cuando la ventana principal está oculta (`SW_HIDE`).
+#[derive(Clone)]
+pub struct TrayTooltipHandle {
+    tray: Arc<Mutex<Option<SendTrayIcon>>>,
+}
+
+impl TrayTooltipHandle {
+    pub fn set_tooltip(&self, text: &str) {
+        let safe = truncate_utf16(text, MAX_WINDOWS_TOOLTIP_UTF16);
+        if let Ok(guard) = self.tray.lock()
+            && let Some(ref tray) = *guard
+        {
+            let _ = tray.0.set_tooltip(Some(safe));
+        }
+    }
+}
+
 /// Controlador del ícono y menú contextual en la bandeja del sistema de Windows.
 pub struct TrayController {
-    tray: TrayIcon,
+    tray: Arc<Mutex<Option<SendTrayIcon>>>,
     alerts_item: MenuItem,
     action_rx: Receiver<TrayAction>,
 }
@@ -262,7 +354,7 @@ impl TrayController {
 
         let (action_tx, action_rx) = mpsc::channel();
 
-        // Handler para eventos del menú contextual (dispara incluso con ventana oculta).
+        // Handler para eventos del menú contextual (se ejecuta en el bucle Win32 aunque la ventana esté SW_HIDE).
         let tx_menu = action_tx.clone();
         let wake_menu = Arc::clone(&on_wake);
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -305,16 +397,22 @@ impl TrayController {
         }));
 
         Ok(Self {
-            tray,
+            tray: Arc::new(Mutex::new(Some(SendTrayIcon(tray)))),
             alerts_item,
             action_rx,
         })
     }
 
+    /// Retorna un manejador seguro entre hilos para actualizar el tooltip desde el poller en segundo plano.
+    pub fn tooltip_handle(&self) -> TrayTooltipHandle {
+        TrayTooltipHandle {
+            tray: Arc::clone(&self.tray),
+        }
+    }
+
     /// Actualiza dinámicamente el tooltip al pasar el mouse sobre el ícono en la bandeja.
     pub fn set_tooltip(&self, text: &str) {
-        let safe = truncate_utf16(text, MAX_WINDOWS_TOOLTIP_UTF16);
-        let _ = self.tray.set_tooltip(Some(safe));
+        self.tooltip_handle().set_tooltip(text);
     }
 
     /// Actualiza la etiqueta del ítem de pausa/reanudación de alertas en el menú contextual.
@@ -333,5 +431,16 @@ impl TrayController {
             actions.push(act);
         }
         actions
+    }
+}
+
+impl Drop for TrayController {
+    fn drop(&mut self) {
+        // Desregistrar handlers y destruir el TrayIcon siempre en el hilo principal.
+        MenuEvent::set_event_handler::<fn(MenuEvent)>(None);
+        TrayIconEvent::set_event_handler::<fn(TrayIconEvent)>(None);
+        if let Ok(mut guard) = self.tray.lock() {
+            let _ = guard.take();
+        }
     }
 }
