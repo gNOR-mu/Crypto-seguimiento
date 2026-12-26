@@ -51,7 +51,7 @@ libc = "0.2"
 tray-icon = "0.20"
 
 [build-dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 winresource = "0.1"
 
 [profile.release]

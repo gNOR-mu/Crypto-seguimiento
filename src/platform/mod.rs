@@ -51,7 +51,7 @@ pub enum TrayAction {
     Quit,
 }
 
-/// Ícono PNG optimizado (256×256) generado por `build.rs` a partir de `assets/icon.png`.
+/// Ícono PNG optimizado (256×256) generado por `build.rs` a partir de `assets/icon.ico`.
 pub const APP_ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app_icon_runtime.png"));
 
 /// Decodifica el ícono PNG embebido a píxeles RGBA8 en su resolución original.
@@ -75,7 +75,7 @@ pub fn load_app_icon_rgba_resized(size: u32) -> Option<(Vec<u8>, u32, u32)> {
     Some((rgba.into_raw(), w, h))
 }
 
-/// Sincroniza `assets/icon.png` embebido en el directorio de datos local del usuario
+/// Sincroniza el ícono embebido en el directorio de datos local del usuario
 /// para que las notificaciones Toast de Windows puedan mostrar el ícono de la aplicación.
 pub fn ensure_notification_icon_path() -> Option<PathBuf> {
     let dir = ProjectDirs::from("cl", "CryptoSeguimiento", "CryptoSeguimiento")?

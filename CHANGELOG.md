@@ -12,6 +12,9 @@ Resumen de cambios por versión de **Crypto Seguimiento**.
   - Ícono nativo en la barra de menú de macOS (`tray-icon`) y degradación limpia en Linux para evitar ocultar la ventana sin bandeja disponible.
 - Nota explícita de compatibilidad: el desarrollo principal se enfoca en **Windows**; Linux y macOS se mantienen compatibles en modo *best-effort* sin garantía de funcionamiento completo.
 
+### Cambiado
+- Ícono actualizado.
+
 ## [0.2.2] - 2026-12-26
 ### Corregido
 - Se eliminó el congelamiento (deadlock) al cerrar la aplicación desde **"Salir"** en el ícono de la bandeja del sistema en Windows, usando `ShowWindowAsync`, difiriendo la destrucción del `TrayController` a `on_exit` y evitando bloqueos entre el tooltip del poller y el cierre del ícono.

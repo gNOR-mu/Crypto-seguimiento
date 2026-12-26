@@ -829,7 +829,7 @@ fn embedded_app_icon_is_optimized_and_decodes_cleanly_at_all_target_sizes() {
         APP_ICON_PNG, load_app_icon_rgba, load_app_icon_rgba_resized,
     };
 
-    // build.rs optimiza assets/icon.png (4.5 MB, 2048x2048) a 256x256 PNG compacto.
+    // build.rs genera un PNG compacto de 256x256 a partir de assets/icon.ico.
     assert!(!APP_ICON_PNG.is_empty());
     assert!(
         APP_ICON_PNG.len() < 512 * 1024,
