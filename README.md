@@ -97,6 +97,14 @@ El binario resultante quedará en:
 target/x86_64-pc-windows-gnu/release/crypto-seguimiento.exe
 ```
 
+### Releases automáticos con GitHub Actions
+
+El workflow [`.github/workflows/release-windows.yml`](./.github/workflows/release-windows.yml) compila automáticamente el ejecutable en `windows-latest` cada vez que publicas un **Release** en GitHub (o al ejecutarlo manualmente desde la pestaña **Actions**):
+
+1. Valida formato (`cargo fmt --check`), lints (`cargo clippy`) y pruebas (`cargo test --locked`).
+2. Compila `crypto-seguimiento.exe` en modo `--release`.
+3. Adjunta al Release el ejecutable `crypto-seguimiento-windows-x86_64.exe` junto con su archivo de verificación `crypto-seguimiento-windows-x86_64.exe.sha256`.
+
 ---
 
 ## Pruebas y calidad de código
