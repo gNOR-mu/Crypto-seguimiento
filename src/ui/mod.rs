@@ -271,6 +271,7 @@ pub struct CryptoApp {
     app_icon_tex: Option<egui::TextureHandle>,
     force_close: Arc<AtomicBool>,
     allow_close: bool,
+    shutdown_done: bool,
 
     vault_screen: VaultScreen,
     unlock_password: String,
@@ -486,6 +487,7 @@ impl CryptoApp {
             app_icon_tex,
             force_close,
             allow_close: false,
+            shutdown_done: false,
             vault_screen,
             unlock_password: String::new(),
             setup_password: String::new(),
@@ -912,6 +914,14 @@ impl CryptoApp {
     fn shutdown_resources(&mut self) {
         self.allow_close = true;
         self.force_close.store(true, Ordering::SeqCst);
+        if self.shutdown_done {
+            return;
+        }
+        self.shutdown_done = true;
+
+        if let Some(ref tray) = self.tray {
+            tray.begin_shutdown();
+        }
         if let Ok(mut cmd_guard) = self.poller_cmd_slot.lock() {
             *cmd_guard = None;
         }
@@ -931,8 +941,6 @@ impl CryptoApp {
         self.unlock_password.zeroize();
         self.setup_password.zeroize();
         self.setup_confirm_password.zeroize();
-        self.tray = None;
-        self.single_instance = None;
     }
 
     fn handle_close_intercept(&mut self, ctx: &egui::Context) {
@@ -1122,6 +1130,10 @@ impl lifecycle::WindowWakeOps for EguiWindowWakeOps<'_> {
 impl eframe::App for CryptoApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.shutdown_resources();
+        // Destruir el System Tray y la guardia de instancia única solo al salir del bucle
+        // de eventos de winit, nunca dentro de `update()` ni de un callback de `MenuEvent`.
+        self.tray = None;
+        self.single_instance = None;
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {

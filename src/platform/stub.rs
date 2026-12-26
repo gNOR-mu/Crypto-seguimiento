@@ -156,6 +156,8 @@ impl TrayController {
         })
     }
 
+    pub fn begin_shutdown(&self) {}
+
     pub fn tooltip_handle(&self) -> TrayTooltipHandle {
         TrayTooltipHandle {
             last_tooltip: Arc::clone(&self.last_tooltip),

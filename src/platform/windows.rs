@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -40,7 +41,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, PostMessageW, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow, WM_CLOSE,
+    SW_SHOW, SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow, ShowWindowAsync, WM_CLOSE,
 };
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
@@ -337,25 +338,27 @@ impl NativeWindowHandle {
         if self.0 == 0 {
             return;
         }
-        // SAFETY: Llamadas Win32 estándar sobre el HWND de la ventana principal.
+        // SAFETY: ShowWindowAsync encola el cambio sin re-entrar síncronamente a WndProc
+        // cuando se invoca desde un callback de menú/ícono del System Tray.
         unsafe {
             let hwnd = self.0 as HWND;
-            ShowWindow(hwnd, SW_SHOW);
-            ShowWindow(hwnd, SW_RESTORE);
+            ShowWindowAsync(hwnd, SW_SHOW);
+            ShowWindowAsync(hwnd, SW_RESTORE);
             let _ = BringWindowToTop(hwnd);
             let _ = SetForegroundWindow(hwnd);
         }
     }
 
-    /// Despierta una ventana oculta sin robar foco y le envía `WM_CLOSE` para cerrar limpiamente.
+    /// Despierta una ventana oculta sin robar foco y le envía `WM_CLOSE` de forma asíncrona
+    /// para cerrar limpiamente sin re-entrar a `WndProc` dentro del callback de `MenuEvent`.
     pub fn request_close(&self) {
         if self.0 == 0 {
             return;
         }
-        // SAFETY: PostMessageW es thread-safe y encola WM_CLOSE en el bucle de mensajes del HWND.
+        // SAFETY: Tanto ShowWindowAsync como PostMessageW son estrictamente asíncronas y thread-safe.
         unsafe {
             let hwnd = self.0 as HWND;
-            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            ShowWindowAsync(hwnd, SW_SHOWNOACTIVATE);
             let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
         }
     }
@@ -559,12 +562,16 @@ unsafe impl Send for SendTrayIcon {}
 #[derive(Clone)]
 pub struct TrayTooltipHandle {
     tray: Arc<Mutex<Option<SendTrayIcon>>>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 impl TrayTooltipHandle {
     pub fn set_tooltip(&self, text: &str) {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
         let safe = truncate_utf16(text, MAX_WINDOWS_TOOLTIP_UTF16);
-        if let Ok(guard) = self.tray.lock()
+        if let Ok(guard) = self.tray.try_lock()
             && let Some(ref tray) = *guard
         {
             let _ = tray.0.set_tooltip(Some(safe));
@@ -575,6 +582,7 @@ impl TrayTooltipHandle {
 /// Controlador del ícono y menú contextual en la bandeja del sistema de Windows.
 pub struct TrayController {
     tray: Arc<Mutex<Option<SendTrayIcon>>>,
+    shutting_down: Arc<AtomicBool>,
     alerts_item: MenuItem,
     action_rx: Receiver<TrayAction>,
 }
@@ -671,15 +679,22 @@ impl TrayController {
 
         Ok(Self {
             tray: Arc::new(Mutex::new(Some(SendTrayIcon(tray)))),
+            shutting_down: Arc::new(AtomicBool::new(false)),
             alerts_item,
             action_rx,
         })
+    }
+
+    /// Señaliza el inicio del cierre para impedir actualizaciones de tooltip desde hilos secundarios.
+    pub fn begin_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
     }
 
     /// Retorna un manejador seguro entre hilos para actualizar el tooltip desde el poller en segundo plano.
     pub fn tooltip_handle(&self) -> TrayTooltipHandle {
         TrayTooltipHandle {
             tray: Arc::clone(&self.tray),
+            shutting_down: Arc::clone(&self.shutting_down),
         }
     }
 
@@ -709,11 +724,16 @@ impl TrayController {
 
 impl Drop for TrayController {
     fn drop(&mut self) {
-        // Desregistrar handlers y destruir el TrayIcon siempre en el hilo principal.
+        // Bloquear nuevas actualizaciones de tooltip y desregistrar handlers en el hilo principal.
+        self.shutting_down.store(true, Ordering::Release);
         MenuEvent::set_event_handler::<fn(MenuEvent)>(None);
         TrayIconEvent::set_event_handler::<fn(TrayIconEvent)>(None);
-        if let Ok(mut guard) = self.tray.lock() {
-            let _ = guard.take();
+        for _ in 0..10 {
+            if let Ok(mut guard) = self.tray.try_lock() {
+                let _ = guard.take();
+                return;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 }

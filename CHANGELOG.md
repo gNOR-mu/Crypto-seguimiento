@@ -1,0 +1,38 @@
+# Changelog
+
+Resumen de cambios por versión de **Crypto Seguimiento**.
+
+## [0.2.2] - 2026-12-26
+### Corregido
+- Se eliminó el congelamiento (deadlock) al cerrar la aplicación desde **"Salir"** en el ícono de la bandeja del sistema en Windows, usando `ShowWindowAsync`, difiriendo la destrucción del `TrayController` a `on_exit` y evitando bloqueos entre el tooltip del poller y el cierre del ícono.
+
+## [0.2.1] - 2026-12-26
+### Agregado
+- Ganancia/pérdida no realizada (`G/P`) en el tooltip de la bandeja del sistema y en las notificaciones Toast de alertas cuando el usuario posee tenencias (`holdings > 0`) de esa criptomoneda.
+
+### Corregido
+- Persistencia atómica más resiliente al eliminar alertas en Windows (reintentos ante bloqueos transitorios de archivo, volcado de cambios pendientes al bloquear/cerrar, limpieza transaccional de eventos y protección contra disparos concurrentes).
+
+## [0.2.0] - 2026-12-26
+### Agregado
+- Bóveda local cifrada con contraseña maestra opcional (Argon2id + XChaCha20-Poly1305) y protección local con Windows DPAPI.
+- Indicador de versión en la barra de título y en **Ajustes → Acerca de**, junto al enlace al repositorio.
+- Aviso en tiempo real de coincidencia de contraseñas al configurar o cambiar la contraseña maestra.
+
+### Corregido
+- Diseño centrado y legible de la pantalla de desbloqueo por contraseña.
+
+## [0.1.1] - 2026-12-25
+### Agregado
+- Ícono embebido para el ejecutable, bandeja del sistema y notificaciones Toast de Windows.
+- Control de tamaño de fuente / escala de interfaz en Ajustes.
+- Cálculo automático de cantidad de criptomoneda a partir del monto en CLP y precio unitario en el formulario de Portafolio.
+
+### Corregido
+- Restauración y cierre correcto de la ventana oculta en bandeja mediante Win32 `HWND`.
+- Aplicación de escala de interfaz solo al soltar el deslizador para evitar saltos bruscos.
+- Control de instancia única en Windows y activación inmediata de minimizar a bandeja.
+
+## [0.1.0] - 2026-12-25
+### Agregado
+- Primera versión de escritorio para Windows en Rust + `egui`/`eframe`: seguimiento de precios en CLP/USD con CoinGecko, portafolio DCA, alertas configurables, simulador de venta, historial, exportación/importación e ícono en la bandeja del sistema.
