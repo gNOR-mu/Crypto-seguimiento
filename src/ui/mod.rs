@@ -956,79 +956,130 @@ impl CryptoApp {
 
     fn show_unlock_screen(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
-            ui.centered_and_justified(|ui| {
-                egui::Frame::group(ui.style())
-                    .inner_margin(egui::Margin::same(24))
-                    .corner_radius(egui::CornerRadius::same(10))
-                    .show(ui, |ui| {
-                        ui.set_max_width(420.0);
-                        ui.vertical_centered(|ui| {
-                            if let Some(ref tex) = self.app_icon_tex {
-                                ui.add(egui::Image::new((tex.id(), egui::vec2(56.0, 56.0))));
-                                ui.add_space(6.0);
-                            }
-                            ui.heading("Crypto Seguimiento");
-                            ui.label(
-                                egui::RichText::new("Bóveda cifrada bloqueada")
-                                    .color(COLOR_MUTED),
-                            );
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                let available = ui.available_size();
+                let outer_width = 420.0_f32.min((available.x - 32.0).max(260.0));
+                let inner_margin: i8 = 24;
+                let inner_width = (outer_width - f32::from(inner_margin) * 2.0).max(200.0);
+                let estimated_height = match self.vault_screen {
+                    VaultScreen::LockedPassword => 270.0,
+                    VaultScreen::InitialSetup => 350.0,
+                    VaultScreen::Unlocked => 0.0,
+                };
+                let top_pad = ((available.y - estimated_height) * 0.5).max(16.0);
+                ui.add_space(top_pad);
+
+                ui.horizontal(|ui| {
+                    let side_pad = ((ui.available_width() - outer_width) * 0.5
+                        - ui.spacing().item_spacing.x)
+                        .max(0.0);
+                    if side_pad > 0.0 {
+                        ui.add_space(side_pad);
+                    }
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(inner_margin))
+                        .corner_radius(egui::CornerRadius::same(10))
+                        .show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(inner_width);
+                                ui.vertical_centered(|ui| {
+                                    if let Some(ref tex) = self.app_icon_tex {
+                                        ui.add(egui::Image::new((
+                                            tex.id(),
+                                            egui::vec2(56.0, 56.0),
+                                        )));
+                                        ui.add_space(8.0);
+                                    }
+                                    ui.heading("Crypto Seguimiento");
+                                    let subtitle = match self.vault_screen {
+                                        VaultScreen::InitialSetup => {
+                                            "Configuración inicial de bóveda cifrada"
+                                        }
+                                        _ => "Bóveda cifrada bloqueada",
+                                    };
+                                    ui.label(egui::RichText::new(subtitle).color(COLOR_MUTED));
+                                });
+                                ui.add_space(10.0);
+                                ui.separator();
+                                ui.add_space(10.0);
+
+                                match self.vault_screen {
+                                    VaultScreen::LockedPassword => {
+                                        ui.label("Ingresa tu contraseña maestra para desbloquear:");
+                                        ui.add_space(6.0);
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(&mut self.unlock_password)
+                                                .password(true)
+                                                .hint_text("Contraseña maestra")
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                        ui.add_space(12.0);
+                                        let btn_clicked = ui
+                                            .add_sized(
+                                                [inner_width, 32.0],
+                                                egui::Button::new("Desbloquear"),
+                                            )
+                                            .clicked();
+                                        let enter_pressed = resp.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        if enter_pressed || btn_clicked {
+                                            self.unlock_with_password(ctx);
+                                        }
+                                    }
+                                    VaultScreen::InitialSetup => {
+                                        ui.label(
+                                            "Configura una contraseña maestra (mínimo 10 caracteres) para cifrar tu base de datos local con Argon2id + XChaCha20-Poly1305:",
+                                        );
+                                        ui.add_space(8.0);
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.setup_password)
+                                                .password(true)
+                                                .hint_text(
+                                                    "Nueva contraseña maestra (mín. 10 caracteres)",
+                                                )
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                        ui.add_space(6.0);
+                                        let resp = ui.add(
+                                            egui::TextEdit::singleline(
+                                                &mut self.setup_confirm_password,
+                                            )
+                                            .password(true)
+                                            .hint_text("Confirmar contraseña maestra")
+                                            .desired_width(f32::INFINITY),
+                                        );
+                                        ui.add_space(4.0);
+                                        show_password_match_feedback(
+                                            ui,
+                                            &self.setup_password,
+                                            &self.setup_confirm_password,
+                                        );
+                                        ui.add_space(12.0);
+                                        let btn_clicked = ui
+                                            .add_sized(
+                                                [inner_width, 32.0],
+                                                egui::Button::new("Crear bóveda cifrada"),
+                                            )
+                                            .clicked();
+                                        let enter_pressed = resp.lost_focus()
+                                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                        if enter_pressed || btn_clicked {
+                                            self.setup_initial_password(ctx);
+                                        }
+                                    }
+                                    VaultScreen::Unlocked => {}
+                                }
+
+                                if let Some(ref err) = self.vault_error {
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        egui::RichText::new(err).color(COLOR_NEGATIVE).small(),
+                                    );
+                                }
+                            });
                         });
-                        ui.add_space(14.0);
-
-                        match self.vault_screen {
-                            VaultScreen::LockedPassword => {
-                                ui.label("Ingresa tu contraseña maestra para desbloquear:");
-                                let resp = ui.add(
-                                    egui::TextEdit::singleline(&mut self.unlock_password)
-                                        .password(true)
-                                        .hint_text("Contraseña maestra")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                let submit = (resp.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                                    || ui.button("Desbloquear").clicked();
-                                if submit {
-                                    self.unlock_with_password(ctx);
-                                }
-                            }
-                            VaultScreen::InitialSetup => {
-                                ui.label(
-                                    "Configura una contraseña maestra (mínimo 10 caracteres) para cifrar tu base de datos local con Argon2id + XChaCha20-Poly1305:",
-                                );
-                                ui.add_space(6.0);
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.setup_password)
-                                        .password(true)
-                                        .hint_text("Nueva contraseña maestra (mín. 10 caracteres)")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                ui.add_space(4.0);
-                                let resp = ui.add(
-                                    egui::TextEdit::singleline(&mut self.setup_confirm_password)
-                                        .password(true)
-                                        .hint_text("Confirmar contraseña maestra")
-                                        .desired_width(f32::INFINITY),
-                                );
-                                show_password_match_feedback(
-                                    ui,
-                                    &self.setup_password,
-                                    &self.setup_confirm_password,
-                                );
-                                let submit = (resp.lost_focus()
-                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                                    || ui.button("Crear bóveda cifrada").clicked();
-                                if submit {
-                                    self.setup_initial_password(ctx);
-                                }
-                            }
-                            VaultScreen::Unlocked => {}
-                        }
-
-                        if let Some(ref err) = self.vault_error {
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new(err).color(COLOR_NEGATIVE).small());
-                        }
-                    });
+                });
+                ui.add_space(16.0);
             });
         });
     }
