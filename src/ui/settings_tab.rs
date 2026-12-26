@@ -25,7 +25,16 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style())
             .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
-                ui.strong("Preferencias de seguimiento y escritorio");
+                ui.horizontal(|ui| {
+                    ui.strong("Preferencias de seguimiento y escritorio");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("v{}", crate::APP_VERSION))
+                                .color(COLOR_MUTED)
+                                .small(),
+                        );
+                    });
+                });
                 ui.add_space(6.0);
 
                 egui::Grid::new("settings_grid")
@@ -379,6 +388,19 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                             app.settings_form.manual_name.clear();
                         }
                     });
+                });
+            });
+
+        ui.add_space(12.0);
+        egui::Frame::group(ui.style())
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                ui.strong("Acerca de");
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Aplicación:");
+                    ui.strong("Crypto Seguimiento");
+                    ui.label(egui::RichText::new(format!("v{}", crate::APP_VERSION)).color(COLOR_MUTED));
                 });
             });
     });

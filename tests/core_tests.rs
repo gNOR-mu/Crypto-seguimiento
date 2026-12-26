@@ -947,3 +947,9 @@ fn font_scale_slider_only_commits_after_release_not_while_dragging() {
         false, false, false, true, 130, 100
     ));
 }
+
+#[test]
+fn app_version_matches_expected_release() {
+    assert_eq!(crypto_seguimiento::APP_VERSION, "0.2.0");
+    assert_eq!(crypto_seguimiento::APP_VERSION, env!("CARGO_PKG_VERSION"));
+}
