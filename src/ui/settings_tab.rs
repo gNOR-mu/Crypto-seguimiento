@@ -209,17 +209,22 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                         });
                         ui.end_row();
 
-                        ui.label("Inicio con Windows:");
+                        ui.label("Inicio automático:");
                         let supported = platform::autostart_supported();
+                        let autostart_label = if cfg!(target_os = "windows") {
+                            "Iniciar automáticamente al encender Windows (HKCU Run)"
+                        } else if cfg!(target_os = "macos") {
+                            "Iniciar automáticamente al iniciar sesión en macOS (LaunchAgent)"
+                        } else if cfg!(target_os = "linux") {
+                            "Iniciar automáticamente al iniciar sesión en Linux (.desktop)"
+                        } else {
+                            "No disponible en este sistema operativo"
+                        };
                         ui.add_enabled(
                             supported,
                             egui::Checkbox::new(
                                 &mut app.settings_form.autostart_windows,
-                                if supported {
-                                    "Iniciar automáticamente al encender Windows (HKCU Run)"
-                                } else {
-                                    "Disponible al ejecutar el binario en Windows"
-                                },
+                                autostart_label,
                             ),
                         );
                         ui.end_row();

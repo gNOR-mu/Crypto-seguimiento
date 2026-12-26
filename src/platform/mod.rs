@@ -22,9 +22,19 @@ pub use windows::{
     unlock_memory, unprotect_local_secret,
 };
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(unix)]
+pub mod unix;
+#[cfg(unix)]
+pub use unix::{
+    NativeWindowHandle, SingleInstanceGuard, TrayController, TrayTooltipHandle,
+    autostart_supported, dpapi_supported, harden_process, is_autostart_enabled, lock_memory,
+    protect_local_secret, restrict_path_owner_only, send_notification, set_autostart,
+    unlock_memory, unprotect_local_secret,
+};
+
+#[cfg(all(not(target_os = "windows"), not(unix)))]
 mod stub;
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), not(unix)))]
 pub use stub::{
     NativeWindowHandle, SingleInstanceGuard, TrayController, TrayTooltipHandle,
     autostart_supported, dpapi_supported, harden_process, is_autostart_enabled, lock_memory,

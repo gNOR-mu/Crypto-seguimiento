@@ -950,16 +950,48 @@ fn font_scale_slider_only_commits_after_release_not_while_dragging() {
 
 #[test]
 fn app_version_matches_expected_release() {
-    assert_eq!(crypto_seguimiento::APP_VERSION, "0.2.2");
+    assert_eq!(crypto_seguimiento::APP_VERSION, "0.3.0");
     assert_eq!(crypto_seguimiento::APP_VERSION, env!("CARGO_PKG_VERSION"));
     assert_eq!(
         crypto_seguimiento::app_window_title(),
-        "Crypto Seguimiento v0.2.2 — Precios y Portafolio CLP"
+        "Crypto Seguimiento v0.3.0 — Precios y Portafolio CLP"
     );
     assert_eq!(
         crypto_seguimiento::APP_REPOSITORY_URL,
         "https://github.com/gNOR-mu/Crypto-seguimiento"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_platform_helpers_generate_valid_autostart_and_notification_payloads() {
+    use std::path::Path;
+
+    use crypto_seguimiento::platform::{self, unix};
+
+    assert!(platform::autostart_supported());
+    assert!(!platform::dpapi_supported());
+
+    let desktop = unix::format_linux_desktop_entry(Path::new("/usr/local/bin/crypto-seguimiento"));
+    assert!(desktop.contains("[Desktop Entry]"));
+    assert!(desktop.contains("Exec=\"/usr/local/bin/crypto-seguimiento\""));
+    assert!(desktop.contains("X-GNOME-Autostart-enabled=true"));
+
+    let plist = unix::format_macos_launch_agent_plist(Path::new(
+        "/Applications/Crypto Seguimiento.app/Contents/MacOS/crypto-seguimiento",
+    ));
+    assert!(plist.contains("<string>cl.cryptoseguimiento.app</string>"));
+    assert!(plist.contains("Crypto Seguimiento.app"));
+    assert!(plist.contains("<key>RunAtLoad</key>"));
+
+    let escaped = unix::escape_applescript_string("Alerta \"UNI\"\n+5%\\ok");
+    assert_eq!(escaped, "Alerta \\\"UNI\\\" +5%\\\\ok");
+
+    let buf = [0x42u8; 32];
+    let locked = platform::lock_memory(buf.as_ptr(), buf.len());
+    if locked {
+        platform::unlock_memory(buf.as_ptr(), buf.len());
+    }
 }
 
 #[test]

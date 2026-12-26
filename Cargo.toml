@@ -1,8 +1,8 @@
 [package]
 name = "crypto-seguimiento"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
-description = "Aplicación de escritorio para Windows en Rust + egui para seguimiento de precios de criptomonedas, alertas y portafolio en CLP"
+description = "Aplicación de escritorio en Rust + egui (objetivo principal Windows, compatibilidad best-effort con Linux y macOS) para seguimiento de precios de criptomonedas, alertas y portafolio en CLP"
 authors = ["gNOR-mu"]
 license = "MIT"
 repository = "https://github.com/gNOR-mu/Crypto-seguimiento"
@@ -43,6 +43,12 @@ windows-sys = { version = "0.59", features = [
 ] }
 winreg = "0.55"
 winrt-notification = "0.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = "0.20"
 
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }

@@ -1,6 +1,8 @@
 # Crypto Seguimiento
 
-Aplicación de escritorio para **Windows 10/11** desarrollada **100% en Rust** con **`egui` (`eframe`)** para el seguimiento periódico de precios de criptomonedas, alertas de escritorio configurables y gestión de portafolio en **CLP (Pesos Chilenos)** y **USD**.
+Aplicación de escritorio desarrollada **100% en Rust** con **`egui` (`eframe`)** para el seguimiento periódico de precios de criptomonedas, alertas de escritorio configurables y gestión de portafolio en **CLP (Pesos Chilenos)** y **USD**.
+
+> **Compatibilidad de sistemas operativos:** el desarrollo principal está orientado a **Windows 10/11**. La aplicación mantiene compatibilidad *best-effort* con **Linux** y **macOS**, pero **no se garantiza** que todas las funciones operen correctamente fuera de Windows.
 
 Viene preconfigurada para seguir **Uniswap (`UNI`)**, pero permite buscar y agregar cualquier criptomoneda soportada por CoinGecko.
 

@@ -2,6 +2,16 @@
 
 Resumen de cambios por versión de **Crypto Seguimiento**.
 
+## [0.3.0] - 2026-12-26
+### Agregado
+- Backend multiplataforma Unix (`src/platform/unix.rs`) para compatibilidad *best-effort* con **Linux** y **macOS**:
+  - Instancia única inter-proceso mediante `flock` + socket Unix local.
+  - Bloqueo de memoria sensible (`mlock`/`munlock`) y endurecimiento de proceso (`PR_SET_DUMPABLE` en Linux, `PT_DENY_ATTACH` en macOS release).
+  - Notificaciones de escritorio (`notify-send` en Linux, `osascript` en macOS).
+  - Inicio automático (`.desktop` XDG en Linux, `LaunchAgent` `.plist` en macOS) con etiquetas adaptadas en Ajustes.
+  - Ícono nativo en la barra de menú de macOS (`tray-icon`) y degradación limpia en Linux para evitar ocultar la ventana sin bandeja disponible.
+- Nota explícita de compatibilidad: el desarrollo principal se enfoca en **Windows**; Linux y macOS se mantienen compatibles en modo *best-effort* sin garantía de funcionamiento completo.
+
 ## [0.2.2] - 2026-12-26
 ### Corregido
 - Se eliminó el congelamiento (deadlock) al cerrar la aplicación desde **"Salir"** en el ícono de la bandeja del sistema en Windows, usando `ShowWindowAsync`, difiriendo la destrucción del `TrayController` a `on_exit` y evitando bloqueos entre el tooltip del poller y el cierre del ícono.

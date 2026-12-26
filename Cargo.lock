@@ -958,7 +958,7 @@ dependencies = [
 
 [[package]]
 name = "crypto-seguimiento"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -970,6 +970,7 @@ dependencies = [
  "egui_extras",
  "getrandom 0.3.4",
  "image",
+ "libc",
  "raw-window-handle",
  "reqwest",
  "rfd",
