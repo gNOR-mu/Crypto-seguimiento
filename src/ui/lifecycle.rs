@@ -91,3 +91,16 @@ pub fn should_commit_scale_slider(
     }
     drag_stopped || lost_focus || clicked
 }
+
+/// Determina si la bóveda protegida con contraseña debe bloquearse automáticamente por inactividad.
+pub fn should_auto_lock(
+    is_password_vault: bool,
+    is_locked: bool,
+    auto_lock_minutes: u64,
+    elapsed_secs: u64,
+) -> bool {
+    if !is_password_vault || is_locked || auto_lock_minutes == 0 {
+        return false;
+    }
+    elapsed_secs >= auto_lock_minutes.saturating_mul(60)
+}

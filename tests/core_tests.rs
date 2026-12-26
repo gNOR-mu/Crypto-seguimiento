@@ -522,8 +522,11 @@ fn coingecko_provider_fetches_prices_searches_and_handles_rate_limit() {
         }
     });
 
-    let provider = CoinGeckoProvider::new("demo-key");
-    provider.set_base_url(format!("http://{addr}"));
+    let provider = CoinGeckoProvider::new_for_local_test(
+        format!("http://{addr}"),
+        Some(secrecy::SecretString::from("demo-key".to_string())),
+    )
+    .expect("loopback local test provider");
 
     let uni = Asset {
         id: "uniswap".into(),

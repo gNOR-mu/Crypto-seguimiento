@@ -1,23 +1,29 @@
-//! Capa de persistencia local sobre SQLite embebido (`rusqlite` con feature `bundled`).
+//! Capa de persistencia local sobre SQLite embebido (`rusqlite` con `bundled` y `serialize`).
 //!
-//! Mantiene un único archivo local en `%APPDATA%\CryptoSeguimiento\data.db` (en Windows),
-//! protegido por un `Mutex<Connection>` para acceso seguro desde la UI y el hilo del poller.
+//! En modo bóveda cifrada (`OsProtected` o `PasswordProtected`), la base de datos SQLite
+//! vive únicamente en memoria durante la sesión desbloqueada y se serializa/cifra en disco
+//! con `XChaCha20-Poly1305` (y `Argon2id` cuando usa contraseña maestra) tras cada escritura.
 
 use std::collections::HashMap;
+use std::fs;
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use directories::ProjectDirs;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, DatabaseName, OptionalExtension, params};
 use rust_decimal::Decimal;
+use secrecy::SecretString;
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 use crate::domain::{
     AlertEvent, AlertRule, Asset, Currency, PriceQuote, PriceSnapshot, ReferenceMode, RuleType,
     Settings, Transaction, TransactionType,
 };
+use crate::security::{self, EnvelopePurpose, KdfParams, MasterKey, SALT_LEN, SecurityError};
 
 #[derive(Debug, Error)]
 pub enum StorageError {
@@ -25,57 +31,486 @@ pub enum StorageError {
     Sqlite(#[from] rusqlite::Error),
     #[error("error de sistema de archivos: {0}")]
     Io(#[from] std::io::Error),
+    #[error("error de seguridad: {0}")]
+    Security(#[from] SecurityError),
     #[error("datos inválidos: {0}")]
     Validation(String),
+    #[error("la bóveda está bloqueada")]
+    VaultLocked,
+    #[error("contraseña maestra incorrecta")]
+    WrongPassword,
     #[error("el lock interno de la base de datos fue envenenado")]
     LockPoisoned,
+}
+
+/// Modo de protección activo del repositorio actual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultMode {
+    InMemory,
+    Plaintext,
+    OsProtected,
+    PasswordProtected,
+}
+
+/// Estado detectado del archivo cifrado `data.db.enc` en disco.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultFileStatus {
+    Missing,
+    OsProtected,
+    PasswordProtected,
+}
+
+enum VaultBackend {
+    Password {
+        path: PathBuf,
+        key: MasterKey,
+        salt: [u8; SALT_LEN],
+        params: KdfParams,
+    },
+    OsKey {
+        path: PathBuf,
+        key: MasterKey,
+    },
+}
+
+impl VaultBackend {
+    fn mode(&self) -> VaultMode {
+        match self {
+            Self::Password { .. } => VaultMode::PasswordProtected,
+            Self::OsKey { .. } => VaultMode::OsProtected,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Password { path, .. } | Self::OsKey { path, .. } => path,
+        }
+    }
+}
+
+struct StoreInner {
+    conn: Connection,
+    vault: Option<VaultBackend>,
+    plaintext_disk: bool,
+    locked: bool,
 }
 
 /// Repositorio principal respaldado por SQLite y clonable de forma segura entre hilos.
 #[derive(Clone)]
 pub struct Store {
-    conn: Arc<Mutex<Connection>>,
+    inner: Arc<Mutex<StoreInner>>,
 }
 
 impl Store {
-    /// Resuelve la ruta estándar por usuario para `data.db`.
-    /// En Windows corresponde a `%APPDATA%\CryptoSeguimiento\data.db`.
-    pub fn default_db_path() -> Result<PathBuf, StorageError> {
+    /// Resuelve y protege el directorio estándar de datos por usuario.
+    /// En Windows corresponde a `%APPDATA%\CryptoSeguimiento`.
+    pub fn default_data_dir() -> Result<PathBuf, StorageError> {
         let dir =
             if let Some(proj) = ProjectDirs::from("cl", "CryptoSeguimiento", "CryptoSeguimiento") {
                 proj.data_dir().to_path_buf()
             } else {
                 std::env::current_dir()?.join("data")
             };
-        std::fs::create_dir_all(&dir)?;
-        Ok(dir.join("data.db"))
+        fs::create_dir_all(&dir)?;
+        let _ = crate::platform::restrict_path_owner_only(&dir);
+        Ok(dir)
     }
 
-    /// Abre o crea la base de datos en la ruta indicada, aplica pragmas, migraciones y semilla inicial.
+    /// Resuelve la ruta heredada en texto plano (`data.db`).
+    pub fn default_db_path() -> Result<PathBuf, StorageError> {
+        Ok(Self::default_data_dir()?.join("data.db"))
+    }
+
+    /// Resuelve la ruta estándar de la bóveda cifrada (`data.db.enc`).
+    pub fn default_vault_path() -> Result<PathBuf, StorageError> {
+        Ok(Self::default_data_dir()?.join("data.db.enc"))
+    }
+
+    /// Resuelve la ruta del archivo de clave maestra protegido por Windows DPAPI (`vault.key`).
+    pub fn default_os_key_path() -> Result<PathBuf, StorageError> {
+        Ok(Self::default_data_dir()?.join("vault.key"))
+    }
+
+    /// Inspecciona el encabezado de un archivo de bóveda cifrada sin intentar descifrarlo.
+    pub fn inspect_vault(vault_path: &Path) -> Result<VaultFileStatus, StorageError> {
+        if !vault_path.exists() {
+            return Ok(VaultFileStatus::Missing);
+        }
+        let blob = fs::read(vault_path)?;
+        match security::inspect_envelope_purpose(&blob)? {
+            EnvelopePurpose::VaultDbOsKey => Ok(VaultFileStatus::OsProtected),
+            EnvelopePurpose::VaultDbPassword => Ok(VaultFileStatus::PasswordProtected),
+            _ => Err(StorageError::Security(SecurityError::WrongPurpose)),
+        }
+    }
+
+    /// Abre o crea una base de datos SQLite sin cifrar (usada para migración/compatibilidad).
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, StorageError> {
         if let Some(parent) = path.as_ref().parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path)?;
-        Self::init(conn)
+        Self::init_conn(&conn, true)?;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(StoreInner {
+                conn,
+                vault: None,
+                plaintext_disk: true,
+                locked: false,
+            })),
+        })
     }
 
     /// Crea una base de datos SQLite en memoria aislada para pruebas unitarias.
     pub fn open_in_memory() -> Result<Self, StorageError> {
         let conn = Connection::open_in_memory()?;
-        Self::init(conn)
+        Self::init_conn(&conn, false)?;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(StoreInner {
+                conn,
+                vault: None,
+                plaintext_disk: false,
+                locked: false,
+            })),
+        })
     }
 
-    fn init(conn: Connection) -> Result<Self, StorageError> {
-        conn.execute_batch(
-            "
-            PRAGMA foreign_keys = ON;
-            PRAGMA busy_timeout = 5000;
-            PRAGMA journal_mode = WAL;
-            ",
+    /// Abre o crea una bóveda cifrada con clave directa de 256 bits (protegida por DPAPI en Windows).
+    pub fn open_encrypted_with_key(
+        vault_path: &Path,
+        key: MasterKey,
+    ) -> Result<Self, StorageError> {
+        let mut conn = Connection::open_in_memory()?;
+        if vault_path.exists() {
+            let blob = fs::read(vault_path)?;
+            let mut plain = security::open_with_key(&blob, &key, EnvelopePurpose::VaultDbOsKey)?;
+            if plain.is_empty() {
+                return Err(StorageError::Security(SecurityError::InvalidFormat(
+                    "base de datos descifrada vacía".to_string(),
+                )));
+            }
+            normalize_sqlite_header_for_memdb(&mut plain);
+            conn.deserialize_read_exact(
+                DatabaseName::Main,
+                Cursor::new(&plain[..]),
+                plain.len(),
+                false,
+            )?;
+            // `sqlite3_deserialize` reemplaza `main`, por lo que siempre hay que re-aplicar pragmas.
+            Self::init_conn(&conn, false)?;
+            Ok(Self {
+                inner: Arc::new(Mutex::new(StoreInner {
+                    conn,
+                    vault: Some(VaultBackend::OsKey {
+                        path: vault_path.to_path_buf(),
+                        key,
+                    }),
+                    plaintext_disk: false,
+                    locked: false,
+                })),
+            })
+        } else {
+            Self::init_conn(&conn, false)?;
+            let backend = VaultBackend::OsKey {
+                path: vault_path.to_path_buf(),
+                key,
+            };
+            persist_vault_locked(&conn, &backend)?;
+            Ok(Self {
+                inner: Arc::new(Mutex::new(StoreInner {
+                    conn,
+                    vault: Some(backend),
+                    plaintext_disk: false,
+                    locked: false,
+                })),
+            })
+        }
+    }
+
+    /// Abre o crea una bóveda cifrada con contraseña maestra (Argon2id + XChaCha20-Poly1305).
+    pub fn open_encrypted_with_password(
+        vault_path: &Path,
+        passphrase: &SecretString,
+        params: KdfParams,
+    ) -> Result<Self, StorageError> {
+        let mut conn = Connection::open_in_memory()?;
+        if vault_path.exists() {
+            let blob = fs::read(vault_path)?;
+            let (mut plain, key, header) =
+                security::open_with_password(&blob, passphrase, EnvelopePurpose::VaultDbPassword)
+                    .map_err(|err| match err {
+                    SecurityError::AuthenticationFailed => StorageError::WrongPassword,
+                    other => StorageError::Security(other),
+                })?;
+            if plain.is_empty() {
+                return Err(StorageError::Security(SecurityError::InvalidFormat(
+                    "base de datos descifrada vacía".to_string(),
+                )));
+            }
+            normalize_sqlite_header_for_memdb(&mut plain);
+            conn.deserialize_read_exact(
+                DatabaseName::Main,
+                Cursor::new(&plain[..]),
+                plain.len(),
+                false,
+            )?;
+            Self::init_conn(&conn, false)?;
+            Ok(Self {
+                inner: Arc::new(Mutex::new(StoreInner {
+                    conn,
+                    vault: Some(VaultBackend::Password {
+                        path: vault_path.to_path_buf(),
+                        key,
+                        salt: header.salt,
+                        params: header.params,
+                    }),
+                    plaintext_disk: false,
+                    locked: false,
+                })),
+            })
+        } else {
+            security::validate_passphrase(secrecy::ExposeSecret::expose_secret(passphrase))?;
+            let salt = security::random_bytes::<SALT_LEN>()?;
+            let key = security::derive_key(passphrase, &salt, params)?;
+            Self::init_conn(&conn, false)?;
+            let backend = VaultBackend::Password {
+                path: vault_path.to_path_buf(),
+                key,
+                salt,
+                params,
+            };
+            persist_vault_locked(&conn, &backend)?;
+            Ok(Self {
+                inner: Arc::new(Mutex::new(StoreInner {
+                    conn,
+                    vault: Some(backend),
+                    plaintext_disk: false,
+                    locked: false,
+                })),
+            })
+        }
+    }
+
+    /// Migra un `data.db` heredado en texto plano hacia una bóveda cifrada con clave OS,
+    /// extrae y elimina cualquier `coingecko_api_key` heredada y borra de forma segura los archivos antiguos.
+    pub fn migrate_legacy_plaintext_with_key(
+        legacy_path: &Path,
+        vault_path: &Path,
+        key: MasterKey,
+    ) -> Result<(Self, Option<SecretString>), StorageError> {
+        let plain_bytes = read_legacy_sqlite_bytes(legacy_path)?;
+        let mut conn = Connection::open_in_memory()?;
+        conn.deserialize_read_exact(
+            DatabaseName::Main,
+            Cursor::new(&plain_bytes[..]),
+            plain_bytes.len(),
+            false,
         )?;
+        Self::init_conn(&conn, false)?;
+        let legacy_api_key = extract_and_delete_legacy_api_key(&conn)?;
+
+        let backend = VaultBackend::OsKey {
+            path: vault_path.to_path_buf(),
+            key,
+        };
+        persist_vault_locked(&conn, &backend)?;
+
+        // Verificar lectura/autenticación del archivo cifrado antes de eliminar el original.
+        let verify_blob = fs::read(vault_path)?;
+        if let VaultBackend::OsKey { ref key, .. } = backend {
+            let _ = security::open_with_key(&verify_blob, key, EnvelopePurpose::VaultDbOsKey)?;
+        }
+
+        wipe_legacy_sqlite_files(legacy_path)?;
+        Ok((
+            Self {
+                inner: Arc::new(Mutex::new(StoreInner {
+                    conn,
+                    vault: Some(backend),
+                    plaintext_disk: false,
+                    locked: false,
+                })),
+            },
+            legacy_api_key,
+        ))
+    }
+
+    /// Migra un `data.db` heredado en texto plano hacia una bóveda cifrada con contraseña maestra.
+    pub fn migrate_legacy_plaintext_with_password(
+        legacy_path: &Path,
+        vault_path: &Path,
+        passphrase: &SecretString,
+        params: KdfParams,
+    ) -> Result<(Self, Option<SecretString>), StorageError> {
+        security::validate_passphrase(secrecy::ExposeSecret::expose_secret(passphrase))?;
+        let plain_bytes = read_legacy_sqlite_bytes(legacy_path)?;
+        let mut conn = Connection::open_in_memory()?;
+        conn.deserialize_read_exact(
+            DatabaseName::Main,
+            Cursor::new(&plain_bytes[..]),
+            plain_bytes.len(),
+            false,
+        )?;
+        Self::init_conn(&conn, false)?;
+        let legacy_api_key = extract_and_delete_legacy_api_key(&conn)?;
+
+        let salt = security::random_bytes::<SALT_LEN>()?;
+        let key = security::derive_key(passphrase, &salt, params)?;
+        let backend = VaultBackend::Password {
+            path: vault_path.to_path_buf(),
+            key,
+            salt,
+            params,
+        };
+        persist_vault_locked(&conn, &backend)?;
+
+        // Verificar lectura/autenticación del archivo cifrado antes de eliminar el original.
+        let verify_blob = fs::read(vault_path)?;
+        let _ = security::open_with_password(
+            &verify_blob,
+            passphrase,
+            EnvelopePurpose::VaultDbPassword,
+        )?;
+
+        wipe_legacy_sqlite_files(legacy_path)?;
+        Ok((
+            Self {
+                inner: Arc::new(Mutex::new(StoreInner {
+                    conn,
+                    vault: Some(backend),
+                    plaintext_disk: false,
+                    locked: false,
+                })),
+            },
+            legacy_api_key,
+        ))
+    }
+
+    /// Retorna el modo de cifrado actual de la base de datos.
+    pub fn vault_mode(&self) -> VaultMode {
+        let Ok(guard) = self.inner.lock() else {
+            return VaultMode::InMemory;
+        };
+        if let Some(ref v) = guard.vault {
+            v.mode()
+        } else if guard.plaintext_disk {
+            VaultMode::Plaintext
+        } else {
+            VaultMode::InMemory
+        }
+    }
+
+    /// Verifica si `passphrase` coincide con la contraseña maestra actual de la bóveda en disco.
+    pub fn verify_master_password(&self, passphrase: &SecretString) -> Result<bool, StorageError> {
+        let vault_path = {
+            let guard = self.inner.lock().map_err(|_| StorageError::LockPoisoned)?;
+            if guard.locked {
+                return Err(StorageError::VaultLocked);
+            }
+            match guard.vault {
+                Some(VaultBackend::Password { ref path, .. }) => path.clone(),
+                _ => return Ok(false),
+            }
+        };
+
+        let blob = fs::read(vault_path)?;
+        match security::open_with_password(&blob, passphrase, EnvelopePurpose::VaultDbPassword) {
+            Ok(_) => Ok(true),
+            Err(SecurityError::AuthenticationFailed) => Ok(false),
+            Err(other) => Err(StorageError::Security(other)),
+        }
+    }
+
+    /// Establece o cambia la contraseña maestra, derivando un nuevo salt y recifrando la bóveda.
+    pub fn set_master_password(
+        &self,
+        new_passphrase: &SecretString,
+        params: KdfParams,
+    ) -> Result<(), StorageError> {
+        security::validate_passphrase(secrecy::ExposeSecret::expose_secret(new_passphrase))?;
+        let mut guard = self.inner.lock().map_err(|_| StorageError::LockPoisoned)?;
+        if guard.locked {
+            return Err(StorageError::VaultLocked);
+        }
+        let path = match guard.vault {
+            Some(ref v) => v.path().to_path_buf(),
+            None => {
+                return Err(StorageError::Validation(
+                    "el repositorio actual no está respaldado por una bóveda cifrada".to_string(),
+                ));
+            }
+        };
+
+        let salt = security::random_bytes::<SALT_LEN>()?;
+        let key = security::derive_key(new_passphrase, &salt, params)?;
+        let new_backend = VaultBackend::Password {
+            path,
+            key,
+            salt,
+            params,
+        };
+        persist_vault_locked(&guard.conn, &new_backend)?;
+        guard.vault = Some(new_backend);
+        Ok(())
+    }
+
+    /// Cambia la protección de la bóveda a clave local OS (DPAPI) y recifra el archivo en disco.
+    pub fn switch_to_os_key(&self, key: MasterKey) -> Result<(), StorageError> {
+        let mut guard = self.inner.lock().map_err(|_| StorageError::LockPoisoned)?;
+        if guard.locked {
+            return Err(StorageError::VaultLocked);
+        }
+        let path = match guard.vault {
+            Some(ref v) => v.path().to_path_buf(),
+            None => {
+                return Err(StorageError::Validation(
+                    "el repositorio actual no está respaldado por una bóveda cifrada".to_string(),
+                ));
+            }
+        };
+
+        let new_backend = VaultBackend::OsKey { path, key };
+        persist_vault_locked(&guard.conn, &new_backend)?;
+        guard.vault = Some(new_backend);
+        Ok(())
+    }
+
+    /// Lee y elimina cualquier fila heredada `coingecko_api_key` de la tabla `settings`.
+    pub fn take_legacy_api_key(&self) -> Result<Option<SecretString>, StorageError> {
+        self.with_conn_write(|conn| extract_and_delete_legacy_api_key(conn))
+    }
+
+    /// Bloquea la bóveda, borra la clave maestra de RAM y reemplaza la DB por una vacía.
+    pub fn lock_and_wipe(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.locked = true;
+            // Descartar `VaultBackend` dispara Drop -> zeroize + VirtualUnlock en MasterKey.
+            guard.vault = None;
+            if let Ok(empty) = Connection::open_in_memory() {
+                guard.conn = empty;
+            }
+        }
+    }
+
+    fn init_conn(conn: &Connection, use_wal: bool) -> Result<(), StorageError> {
+        if use_wal {
+            conn.execute_batch(
+                "
+                PRAGMA foreign_keys = ON;
+                PRAGMA busy_timeout = 5000;
+                PRAGMA journal_mode = WAL;
+                ",
+            )?;
+        } else {
+            conn.execute_batch(
+                "
+                PRAGMA foreign_keys = ON;
+                PRAGMA busy_timeout = 5000;
+                ",
+            )?;
+        }
 
         conn.execute_batch(SCHEMA_SQL)?;
 
@@ -87,18 +522,33 @@ impl Store {
                 params!["uniswap", "UNI", "Uniswap", Utc::now().to_rfc3339()],
             )?;
         }
-
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+        Ok(())
     }
 
-    fn with_conn<T, F>(&self, f: F) -> Result<T, StorageError>
+    fn with_conn_read<T, F>(&self, f: F) -> Result<T, StorageError>
+    where
+        F: FnOnce(&Connection) -> Result<T, StorageError>,
+    {
+        let guard = self.inner.lock().map_err(|_| StorageError::LockPoisoned)?;
+        if guard.locked {
+            return Err(StorageError::VaultLocked);
+        }
+        f(&guard.conn)
+    }
+
+    fn with_conn_write<T, F>(&self, f: F) -> Result<T, StorageError>
     where
         F: FnOnce(&mut Connection) -> Result<T, StorageError>,
     {
-        let mut guard = self.conn.lock().map_err(|_| StorageError::LockPoisoned)?;
-        f(&mut guard)
+        let mut guard = self.inner.lock().map_err(|_| StorageError::LockPoisoned)?;
+        if guard.locked {
+            return Err(StorageError::VaultLocked);
+        }
+        let result = f(&mut guard.conn)?;
+        if let Some(ref vault) = guard.vault {
+            persist_vault_locked(&guard.conn, vault)?;
+        }
+        Ok(result)
     }
 
     // -------------------------------------------------------------------------
@@ -107,7 +557,7 @@ impl Store {
 
     /// Lista criptomonedas configuradas, opcionalmente filtrando solo las activas.
     pub fn list_assets(&self, only_enabled: bool) -> Result<Vec<Asset>, StorageError> {
-        self.with_conn(|conn| {
+        self.with_conn_read(|conn| {
             let sql = if only_enabled {
                 "SELECT id, symbol, name, enabled, created_at FROM assets WHERE enabled = 1 ORDER BY symbol ASC"
             } else {
@@ -144,7 +594,7 @@ impl Store {
                 "id, símbolo y nombre de la moneda son obligatorios".to_string(),
             ));
         }
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute(
                 "INSERT INTO assets (id, symbol, name, enabled, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
@@ -167,7 +617,7 @@ impl Store {
     /// Habilita o deshabilita el seguimiento periódico de una criptomoneda.
     pub fn set_asset_enabled(&self, asset_id: &str, enabled: bool) -> Result<(), StorageError> {
         let id = asset_id.trim().to_lowercase();
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute(
                 "UPDATE assets SET enabled = ?1 WHERE id = ?2",
                 params![bool_to_int(enabled), id],
@@ -179,7 +629,7 @@ impl Store {
     /// Elimina una criptomoneda y sus registros asociados por cascada.
     pub fn delete_asset(&self, asset_id: &str) -> Result<(), StorageError> {
         let id = asset_id.trim().to_lowercase();
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute("DELETE FROM assets WHERE id = ?1", params![id])?;
             Ok(())
         })
@@ -194,7 +644,7 @@ impl Store {
         if quotes.is_empty() {
             return Ok(());
         }
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             let tx = conn.transaction()?;
             {
                 let mut stmt = tx.prepare(
@@ -220,7 +670,7 @@ impl Store {
 
     /// Retorna la cotización más reciente disponible por cada criptomoneda.
     pub fn get_latest_prices(&self) -> Result<HashMap<String, PriceSnapshot>, StorageError> {
-        self.with_conn(|conn| {
+        self.with_conn_read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT p.id, p.asset_id, p.price_clp, p.price_usd, p.change_24h_pct, p.provider, p.fetched_at
                  FROM price_snapshots p
@@ -247,7 +697,7 @@ impl Store {
         limit: usize,
     ) -> Result<Vec<PriceSnapshot>, StorageError> {
         let cap = limit.max(1) as i64;
-        self.with_conn(|conn| {
+        self.with_conn_read(|conn| {
             let mut out = Vec::new();
             match asset_id.filter(|s| !s.trim().is_empty()) {
                 Some(id) => {
@@ -312,7 +762,7 @@ impl Store {
             tx.unit_price_clp
         };
 
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute(
                 "INSERT INTO transactions (
                     asset_id, type, quantity, unit_price_clp, unit_price_usd,
@@ -348,7 +798,7 @@ impl Store {
             "t.occurred_at DESC, t.id DESC"
         };
 
-        self.with_conn(|conn| {
+        self.with_conn_read(|conn| {
             let mut out = Vec::new();
             match asset_id.filter(|s| !s.trim().is_empty()) {
                 Some(id) => {
@@ -389,7 +839,7 @@ impl Store {
 
     /// Elimina una transacción por ID.
     pub fn delete_transaction(&self, id: i64) -> Result<(), StorageError> {
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute("DELETE FROM transactions WHERE id = ?1", params![id])?;
             Ok(())
         })
@@ -402,7 +852,7 @@ impl Store {
         txs: &[Transaction],
         replace_existing: bool,
     ) -> Result<usize, StorageError> {
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             let db_tx = conn.transaction()?;
             if replace_existing {
                 db_tx.execute("DELETE FROM transactions", [])?;
@@ -464,7 +914,7 @@ impl Store {
         };
         let cooldown = rule.cooldown_minutes.max(0);
 
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute(
                 "INSERT INTO alert_rules (
                     asset_id, name, rule_type, currency, reference_mode, reference_price,
@@ -500,7 +950,7 @@ impl Store {
              FROM alert_rules ORDER BY enabled DESC, id DESC"
         };
 
-        self.with_conn(|conn| {
+        self.with_conn_read(|conn| {
             let mut stmt = conn.prepare(sql)?;
             let rows = stmt.query_map([], map_alert_rule)?;
             let mut out = Vec::new();
@@ -513,7 +963,7 @@ impl Store {
 
     /// Activa o desactiva una regla de alerta existente.
     pub fn set_alert_rule_enabled(&self, id: i64, enabled: bool) -> Result<(), StorageError> {
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute(
                 "UPDATE alert_rules SET enabled = ?1 WHERE id = ?2",
                 params![bool_to_int(enabled), id],
@@ -529,7 +979,7 @@ impl Store {
         triggered_at: DateTime<Utc>,
         disable: bool,
     ) -> Result<(), StorageError> {
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             if disable {
                 conn.execute(
                     "UPDATE alert_rules SET last_triggered_at = ?1, enabled = 0 WHERE id = ?2",
@@ -547,7 +997,7 @@ impl Store {
 
     /// Elimina una regla de alerta por ID.
     pub fn delete_alert_rule(&self, id: i64) -> Result<(), StorageError> {
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute("DELETE FROM alert_rules WHERE id = ?1", params![id])?;
             Ok(())
         })
@@ -555,7 +1005,7 @@ impl Store {
 
     /// Registra un evento de alerta disparada en el historial.
     pub fn create_alert_event(&self, event: &AlertEvent) -> Result<i64, StorageError> {
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             conn.execute(
                 "INSERT INTO alert_events
                     (rule_id, asset_id, triggered_price_clp, triggered_price_usd, message, triggered_at)
@@ -576,7 +1026,7 @@ impl Store {
     /// Retorna los eventos de alertas recientes, del más nuevo al más antiguo.
     pub fn list_alert_events(&self, limit: usize) -> Result<Vec<AlertEvent>, StorageError> {
         let cap = limit.max(1) as i64;
-        self.with_conn(|conn| {
+        self.with_conn_read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, rule_id, asset_id, triggered_price_clp, triggered_price_usd, message, triggered_at
                  FROM alert_events
@@ -610,8 +1060,9 @@ impl Store {
     // -------------------------------------------------------------------------
 
     /// Obtiene la configuración persistida aplicando valores por defecto si faltan claves.
+    /// Nunca almacena ni devuelve secretos (`coingecko_api_key`).
     pub fn get_settings(&self) -> Result<Settings, StorageError> {
-        self.with_conn(|conn| {
+        self.with_conn_read(|conn| {
             let mut cfg = Settings::default();
             let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
             let rows = stmt.query_map([], |row| {
@@ -635,7 +1086,6 @@ impl Store {
                             cfg.provider_name = v;
                         }
                     }
-                    "coingecko_api_key" => cfg.coingecko_api_key = v,
                     "autostart_windows" => cfg.autostart_windows = v == "true",
                     "minimize_to_tray" => cfg.minimize_to_tray = v == "true",
                     "alerts_paused" => cfg.alerts_paused = v == "true",
@@ -647,6 +1097,11 @@ impl Store {
                             );
                         }
                     }
+                    "auto_lock_minutes" => {
+                        if let Ok(mins) = v.parse::<u64>() {
+                            cfg.auto_lock_minutes = mins;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -654,7 +1109,7 @@ impl Store {
         })
     }
 
-    /// Guarda todas las preferencias del usuario de forma atómica.
+    /// Guarda todas las preferencias no sensibles del usuario de forma atómica.
     pub fn save_settings(&self, cfg: &Settings) -> Result<(), StorageError> {
         let interval = cfg.poll_interval_minutes.max(1);
         let ui_scale_pct = cfg.ui_scale_pct.clamp(
@@ -670,17 +1125,14 @@ impl Store {
         let pairs = [
             ("poll_interval_minutes", interval.to_string()),
             ("provider_name", provider.to_string()),
-            (
-                "coingecko_api_key",
-                cfg.coingecko_api_key.trim().to_string(),
-            ),
             ("autostart_windows", cfg.autostart_windows.to_string()),
             ("minimize_to_tray", cfg.minimize_to_tray.to_string()),
             ("alerts_paused", cfg.alerts_paused.to_string()),
             ("ui_scale_pct", ui_scale_pct.to_string()),
+            ("auto_lock_minutes", cfg.auto_lock_minutes.to_string()),
         ];
 
-        self.with_conn(|conn| {
+        self.with_conn_write(|conn| {
             let tx = conn.transaction()?;
             {
                 let mut stmt = tx.prepare(
@@ -690,6 +1142,8 @@ impl Store {
                 for (k, v) in &pairs {
                     stmt.execute(params![k, v])?;
                 }
+                // Garantizar que nunca quede una API Key en texto plano dentro de SQLite.
+                tx.execute("DELETE FROM settings WHERE key = 'coingecko_api_key'", [])?;
             }
             tx.commit()?;
             Ok(())
@@ -699,7 +1153,7 @@ impl Store {
     /// Obtiene un activo individual por ID si existe.
     pub fn get_asset(&self, id: &str) -> Result<Option<Asset>, StorageError> {
         let clean = id.trim().to_lowercase();
-        self.with_conn(|conn| {
+        self.with_conn_read(|conn| {
             conn.query_row(
                 "SELECT id, symbol, name, enabled, created_at FROM assets WHERE id = ?1",
                 params![clean],
@@ -719,6 +1173,81 @@ impl Store {
             .map_err(StorageError::from)
         })
     }
+}
+
+fn persist_vault_locked(conn: &Connection, vault: &VaultBackend) -> Result<(), StorageError> {
+    let serialized = conn.serialize(DatabaseName::Main)?;
+    let sealed = match vault {
+        VaultBackend::Password {
+            key, salt, params, ..
+        } => security::seal_with_derived_key(
+            &serialized,
+            key,
+            salt,
+            *params,
+            EnvelopePurpose::VaultDbPassword,
+        )?,
+        VaultBackend::OsKey { key, .. } => {
+            security::seal_with_key(&serialized, key, EnvelopePurpose::VaultDbOsKey)?
+        }
+    };
+    security::write_file_atomic_restricted(vault.path(), &sealed)?;
+    Ok(())
+}
+
+/// Fuerza el encabezado SQLite de modo WAL (versión 2) a modo rollback (versión 1)
+/// antes de `sqlite3_deserialize`, ya que el VFS `memdb` no soporta WAL.
+fn normalize_sqlite_header_for_memdb(bytes: &mut [u8]) {
+    if bytes.len() >= 100 && &bytes[0..16] == b"SQLite format 3\0" {
+        bytes[18] = 1;
+        bytes[19] = 1;
+    }
+}
+
+fn read_legacy_sqlite_bytes(legacy_path: &Path) -> Result<Zeroizing<Vec<u8>>, StorageError> {
+    let conn = Connection::open(legacy_path)?;
+    // Evitar mutar data.db o eliminar -wal/-shm al cerrar; el borrado seguro ocurre
+    // solo después de verificar la lectura/autenticación de la nueva bóveda cifrada.
+    let _ = conn.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    );
+    let data = conn.serialize(DatabaseName::Main)?;
+    let mut bytes = Zeroizing::new(data.to_vec());
+    normalize_sqlite_header_for_memdb(&mut bytes);
+    Ok(bytes)
+}
+
+fn extract_and_delete_legacy_api_key(
+    conn: &Connection,
+) -> Result<Option<SecretString>, StorageError> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'coingecko_api_key'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    conn.execute("DELETE FROM settings WHERE key = 'coingecko_api_key'", [])?;
+
+    Ok(raw
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(SecretString::from))
+}
+
+fn wipe_legacy_sqlite_files(legacy_path: &Path) -> Result<(), StorageError> {
+    let file_name = legacy_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("data.db");
+    let wal_path = legacy_path.with_file_name(format!("{file_name}-wal"));
+    let shm_path = legacy_path.with_file_name(format!("{file_name}-shm"));
+
+    security::secure_delete_file(legacy_path)?;
+    let _ = security::secure_delete_file(&wal_path);
+    let _ = security::secure_delete_file(&shm_path);
+    Ok(())
 }
 
 fn map_snapshot(row: &rusqlite::Row<'_>) -> rusqlite::Result<PriceSnapshot> {

@@ -7,6 +7,7 @@
 
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
 use std::ptr;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -16,11 +17,26 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HLOCAL, HWND, LocalFree, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows_sys::Win32::Security::Cryptography::{
+    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+};
+use windows_sys::Win32::Security::{
+    DACL_SECURITY_INFORMATION, GetTokenInformation, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER,
+    TokenUser,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
+use windows_sys::Win32::System::Memory::{VirtualLock, VirtualUnlock};
 use windows_sys::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent,
-    WaitForMultipleObjects,
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetCurrentProcess, INFINITE, OpenEventW,
+    OpenProcessToken, SetEvent, WaitForMultipleObjects,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, BringWindowToTop, PostMessageW, SW_HIDE, SW_RESTORE,
@@ -29,6 +45,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 use winrt_notification::{Duration as ToastDuration, IconCrop, Sound, Toast};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::platform::tooltip::{MAX_WINDOWS_TOOLTIP_UTF16, truncate_utf16};
 use crate::platform::{TrayAction, ensure_notification_icon_path, load_app_icon_rgba_resized};
@@ -36,6 +53,254 @@ use crate::platform::{TrayAction, ensure_notification_icon_path, load_app_icon_r
 const RUN_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_VALUE_NAME: &str = "CryptoSeguimiento";
 const DEFAULT_INSTANCE_KEY: &str = "CryptoSeguimiento_v1";
+const DPAPI_ENTROPY_PREFIX: &[u8] = b"CryptoSeguimiento-DPAPI-v1:";
+
+/// Endurece la carga dinámica de bibliotecas del proceso para buscar solo en System32,
+/// reduciendo el riesgo de *DLL Hijacking* desde la carpeta del ejecutable.
+pub fn harden_process() {
+    // SAFETY: Llamada estándar Win32 sin punteros; debe invocarse al inicio de main().
+    unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+}
+
+/// Intenta fijar páginas sensibles en RAM física para reducir su exposición en `pagefile.sys`.
+pub fn lock_memory(ptr: *const u8, len: usize) -> bool {
+    if ptr.is_null() || len == 0 {
+        return false;
+    }
+    // SAFETY: El llamador garantiza que `[ptr, ptr + len)` es una región válida asignada.
+    unsafe { VirtualLock(ptr.cast(), len) != 0 }
+}
+
+/// Libera páginas previamente fijadas con [`lock_memory`].
+pub fn unlock_memory(ptr: *const u8, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: Debe invocarse con el mismo rango válido antes de liberar la memoria.
+    unsafe {
+        let _ = VirtualUnlock(ptr.cast(), len);
+    }
+}
+
+/// Indica que el almacén nativo DPAPI está disponible en Windows.
+pub fn dpapi_supported() -> bool {
+    true
+}
+
+/// Protege bytes sensibles usando Windows DPAPI vinculado al usuario actual y entropía de dominio.
+pub fn protect_local_secret(plaintext: &[u8], purpose: &str) -> Result<Vec<u8>, String> {
+    let mut entropy_buf = Zeroizing::new(Vec::with_capacity(
+        DPAPI_ENTROPY_PREFIX.len() + purpose.len(),
+    ));
+    entropy_buf.extend_from_slice(DPAPI_ENTROPY_PREFIX);
+    entropy_buf.extend_from_slice(purpose.as_bytes());
+
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(plaintext.len()).map_err(|_| "secreto demasiado grande")?,
+        pbData: plaintext.as_ptr() as *mut u8,
+    };
+    let entropy_blob = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(entropy_buf.len()).map_err(|_| "entropía demasiado grande")?,
+        pbData: entropy_buf.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
+
+    // SAFETY: Blobs válidos durante la llamada síncrona; el buffer de salida se libera con LocalFree.
+    let ok = unsafe {
+        CryptProtectData(
+            &in_blob,
+            ptr::null(),
+            &entropy_blob,
+            ptr::null(),
+            ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 || out_blob.pbData.is_null() {
+        return Err(format!("CryptProtectData falló (Win32 error {})", unsafe {
+            GetLastError()
+        }));
+    }
+
+    let protected = unsafe {
+        let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+        let copy = slice.to_vec();
+        LocalFree(out_blob.pbData as HLOCAL);
+        copy
+    };
+    Ok(protected)
+}
+
+/// Descifra bytes protegidos con [`protect_local_secret`] y zeroiza el buffer Win32 antes de liberarlo.
+pub fn unprotect_local_secret(
+    ciphertext: &[u8],
+    purpose: &str,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let mut entropy_buf = Zeroizing::new(Vec::with_capacity(
+        DPAPI_ENTROPY_PREFIX.len() + purpose.len(),
+    ));
+    entropy_buf.extend_from_slice(DPAPI_ENTROPY_PREFIX);
+    entropy_buf.extend_from_slice(purpose.as_bytes());
+
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(ciphertext.len()).map_err(|_| "ciphertext demasiado grande")?,
+        pbData: ciphertext.as_ptr() as *mut u8,
+    };
+    let entropy_blob = CRYPT_INTEGER_BLOB {
+        cbData: u32::try_from(entropy_buf.len()).map_err(|_| "entropía demasiado grande")?,
+        pbData: entropy_buf.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: ptr::null_mut(),
+    };
+
+    // SAFETY: Blobs válidos durante la llamada síncrona; se zeroiza y libera pbData antes de salir.
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            ptr::null_mut(),
+            &entropy_blob,
+            ptr::null(),
+            ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 || out_blob.pbData.is_null() {
+        return Err(format!(
+            "CryptUnprotectData falló (Win32 error {})",
+            unsafe { GetLastError() }
+        ));
+    }
+
+    let plain = unsafe {
+        let mut_slice = std::slice::from_raw_parts_mut(out_blob.pbData, out_blob.cbData as usize);
+        let copy = Zeroizing::new(mut_slice.to_vec());
+        mut_slice.zeroize();
+        LocalFree(out_blob.pbData as HLOCAL);
+        copy
+    };
+    Ok(plain)
+}
+
+/// Descriptor de seguridad Win32 RAII que otorga acceso total únicamente al usuario actual y SYSTEM.
+struct OwnerOnlySecurityDescriptor(PSECURITY_DESCRIPTOR);
+
+impl OwnerOnlySecurityDescriptor {
+    fn create() -> Option<Self> {
+        let sid = current_user_sid_string()?;
+        // Incluir explícitamente el SID del usuario actual junto con SYSTEM y proteger la DACL.
+        let sddl = to_wide_null(&format!("D:P(A;OICI;GA;;;{sid})(A;OICI;GA;;;SY)"));
+        let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+
+        // SAFETY: `sddl` es UTF-16 terminado en nulo; `sd` se libera con LocalFree en Drop.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                ptr::null_mut(),
+            )
+        };
+        if ok != 0 && !sd.is_null() {
+            Some(Self(sd))
+        } else {
+            None
+        }
+    }
+
+    fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
+        self.0
+    }
+}
+
+impl Drop for OwnerOnlySecurityDescriptor {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` fue asignado por ConvertStringSecurityDescriptorToSecurityDescriptorW.
+            unsafe {
+                LocalFree(self.0 as HLOCAL);
+            }
+            self.0 = ptr::null_mut();
+        }
+    }
+}
+
+fn current_user_sid_string() -> Option<String> {
+    // SAFETY: Obtiene el token del proceso actual, lee TokenUser y convierte el SID a cadena SDDL.
+    unsafe {
+        let mut token: HANDLE = ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+
+        let mut needed: u32 = 0;
+        let _ = GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed);
+        if needed == 0 {
+            CloseHandle(token);
+            return None;
+        }
+
+        let mut buf = vec![0u8; needed as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        );
+        CloseHandle(token);
+        if ok == 0 {
+            return None;
+        }
+
+        let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut sid_ptr: *mut u16 = ptr::null_mut();
+        if ConvertSidToStringSidW(token_user.User.Sid, &mut sid_ptr) == 0 || sid_ptr.is_null() {
+            return None;
+        }
+
+        let mut len = 0usize;
+        while *sid_ptr.add(len) != 0 {
+            len += 1;
+        }
+        let wide = std::slice::from_raw_parts(sid_ptr, len);
+        let result = String::from_utf16(wide).ok();
+        LocalFree(sid_ptr as HLOCAL);
+        result
+    }
+}
+
+/// Aplica una DACL protegida que restringe el archivo o carpeta al usuario actual y SYSTEM.
+pub fn restrict_path_owner_only(path: &Path) -> Result<(), String> {
+    let sd = OwnerOnlySecurityDescriptor::create()
+        .ok_or_else(|| "no se pudo construir el descriptor de seguridad del usuario".to_string())?;
+    let wide = to_wide_null(path.to_str().ok_or("ruta no es UTF-8 válido")?);
+
+    // SAFETY: `wide` es UTF-16 válido terminado en nulo y `sd` es un PSECURITY_DESCRIPTOR válido.
+    let ok = unsafe {
+        SetFileSecurityW(
+            wide.as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            sd.as_ptr(),
+        )
+    };
+    if ok == 0 {
+        return Err(format!(
+            "SetFileSecurityW falló en '{}' (Win32 error {})",
+            path.display(),
+            unsafe { GetLastError() }
+        ));
+    }
+    Ok(())
+}
 
 /// Referencia segura entre hilos al `HWND` nativo de la ventana principal en Windows.
 ///
@@ -96,7 +361,8 @@ impl NativeWindowHandle {
     }
 }
 
-/// Guardia de instancia única en Windows basada en un *Named Mutex* de sesión (`Local\...`).
+/// Guardia de instancia única en Windows basada en un *Named Mutex* de sesión (`Local\...`)
+/// protegido con ACL explícita del usuario actual.
 ///
 /// Si ya existe un proceso activo, señala el *Named Event* de la primera instancia para
 /// restaurar su ventana y retorna `Ok(None)` para que el proceso duplicado termine de inmediato.
@@ -117,10 +383,17 @@ impl SingleInstanceGuard {
     pub fn acquire_named(key: &str) -> Result<Option<Self>, String> {
         let mutex_name = to_wide_null(&format!("Local\\{key}_SingleInstance"));
         let event_name = to_wide_null(&format!("Local\\{key}_ShowWindow"));
+        let sd = OwnerOnlySecurityDescriptor::create();
+        let sa = sd.as_ref().map(|d| SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: d.as_ptr(),
+            bInheritHandle: 0,
+        });
+        let sa_ptr = sa.as_ref().map_or(ptr::null(), |s| s as *const _);
 
-        // SAFETY: Llamadas Win32 estándar con cadenas UTF-16 terminadas en nulo.
+        // SAFETY: Llamadas Win32 estándar con cadenas UTF-16 terminadas en nulo y SECURITY_ATTRIBUTES válido.
         unsafe {
-            let mutex: HANDLE = CreateMutexW(ptr::null(), 0, mutex_name.as_ptr());
+            let mutex: HANDLE = CreateMutexW(sa_ptr, 0, mutex_name.as_ptr());
             if mutex.is_null() {
                 return Err(format!(
                     "no se pudo crear el mutex de instancia única (Win32 error {})",
@@ -141,7 +414,7 @@ impl SingleInstanceGuard {
             }
 
             // Auto-reset event para escuchar solicitudes de mostrar ventana de futuras ejecuciones.
-            let show_ev = CreateEventW(ptr::null(), 0, 0, event_name.as_ptr());
+            let show_ev = CreateEventW(sa_ptr, 0, 0, event_name.as_ptr());
             // Manual-reset event sin nombre para detener ordenadamente el hilo de escucha.
             let stop_ev = CreateEventW(ptr::null(), 1, 0, ptr::null());
 

@@ -219,18 +219,25 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
             });
 
         if let Some((id, enabled)) = toggle_rule {
-            if let Err(err) = app.store.set_alert_rule_enabled(id, enabled) {
-                app.set_error(format!("No se pudo actualizar alerta: {err}"));
-            } else {
-                app.reload_from_store();
+            let res = app
+                .store
+                .as_ref()
+                .map(|s| s.set_alert_rule_enabled(id, enabled));
+            match res {
+                Some(Ok(())) => app.reload_from_store(),
+                Some(Err(err)) => app.set_error(format!("No se pudo actualizar alerta: {err}")),
+                None => app.set_error("La bóveda está bloqueada."),
             }
         }
         if let Some(id) = delete_rule {
-            if let Err(err) = app.store.delete_alert_rule(id) {
-                app.set_error(format!("No se pudo eliminar alerta: {err}"));
-            } else {
-                app.reload_from_store();
-                app.set_info("Regla de alerta eliminada.");
+            let res = app.store.as_ref().map(|s| s.delete_alert_rule(id));
+            match res {
+                Some(Ok(())) => {
+                    app.reload_from_store();
+                    app.set_info("Regla de alerta eliminada.");
+                }
+                Some(Err(err)) => app.set_error(format!("No se pudo eliminar alerta: {err}")),
+                None => app.set_error("La bóveda está bloqueada."),
             }
         }
 
@@ -330,13 +337,15 @@ fn submit_alert_rule(app: &mut CryptoApp) {
         created_at: Utc::now(),
     };
 
-    match app.store.create_alert_rule(&rule) {
-        Ok(_) => {
+    let res = app.store.as_ref().map(|s| s.create_alert_rule(&rule));
+    match res {
+        Some(Ok(_)) => {
             app.alert_form.name.clear();
             app.reload_from_store();
             app.set_info("Regla de alerta creada.");
         }
-        Err(err) => app.set_error(format!("No se pudo crear la alerta: {err}")),
+        Some(Err(err)) => app.set_error(format!("No se pudo crear la alerta: {err}")),
+        None => app.set_error("La bóveda está bloqueada."),
     }
 }
 

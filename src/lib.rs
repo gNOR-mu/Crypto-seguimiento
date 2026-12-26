@@ -9,5 +9,6 @@ pub mod platform;
 pub mod poller;
 pub mod portfolio;
 pub mod provider;
+pub mod security;
 pub mod storage;
 pub mod ui;

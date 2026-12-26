@@ -127,6 +127,74 @@ pub fn import_json<R: Read>(mut reader: R) -> Result<Vec<Transaction>, String> {
     Ok(txs)
 }
 
+/// Límite máximo permitido al leer un respaldo cifrado (mitigación DoS por memoria).
+pub const MAX_ENCRYPTED_BACKUP_BYTES: usize = 32 * 1024 * 1024;
+
+/// Exporta las transacciones como un archivo binario cifrado y autenticado (`CSGV` v1,
+/// `Argon2id` + `XChaCha20-Poly1305`) vinculado al dominio [`EnvelopePurpose::BackupJson`].
+pub fn export_encrypted_backup<W: Write>(
+    mut writer: W,
+    txs: &[Transaction],
+    passphrase: &secrecy::SecretString,
+    params: crate::security::KdfParams,
+) -> Result<(), String> {
+    use secrecy::ExposeSecret;
+
+    crate::security::validate_passphrase(passphrase.expose_secret()).map_err(|e| e.to_string())?;
+
+    let payload = ExportPayload {
+        version: "1.0".to_string(),
+        exported_at: Utc::now(),
+        transactions: txs.to_vec(),
+    };
+    let plain = zeroize::Zeroizing::new(
+        serde_json::to_vec(&payload).map_err(|e| format!("error al serializar respaldo: {e}"))?,
+    );
+    let sealed = crate::security::seal_with_password(
+        &plain,
+        passphrase,
+        crate::security::EnvelopePurpose::BackupJson,
+        params,
+    )
+    .map_err(|e| e.to_string())?;
+
+    writer
+        .write_all(&sealed)
+        .map_err(|e| format!("error al escribir respaldo cifrado: {e}"))?;
+    writer
+        .flush()
+        .map_err(|e| format!("error al finalizar respaldo cifrado: {e}"))?;
+    Ok(())
+}
+
+/// Descifra, autentica e importa transacciones desde un respaldo cifrado `.csgvault`.
+pub fn import_encrypted_backup<R: Read>(
+    reader: R,
+    passphrase: &secrecy::SecretString,
+) -> Result<Vec<Transaction>, String> {
+    let mut blob = Vec::new();
+    reader
+        .take((MAX_ENCRYPTED_BACKUP_BYTES + 1) as u64)
+        .read_to_end(&mut blob)
+        .map_err(|e| format!("error al leer respaldo cifrado: {e}"))?;
+
+    if blob.len() > MAX_ENCRYPTED_BACKUP_BYTES {
+        return Err(format!(
+            "el archivo de respaldo supera el límite máximo permitido ({} MiB)",
+            MAX_ENCRYPTED_BACKUP_BYTES / (1024 * 1024)
+        ));
+    }
+
+    let (plain, _key, _header) = crate::security::open_with_password(
+        &blob,
+        passphrase,
+        crate::security::EnvelopePurpose::BackupJson,
+    )
+    .map_err(|e| e.to_string())?;
+
+    import_json(std::io::Cursor::new(&plain[..]))
+}
+
 fn convert_csv_row(row: CsvTxRow) -> Result<Transaction, String> {
     let occurred_at = parse_flexible_date(&row.occurred_at)?;
     let tx_type = TransactionType::from_str(&row.tx_type)?;
