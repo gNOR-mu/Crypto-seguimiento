@@ -911,3 +911,36 @@ fn poller_background_loop_updates_tray_tooltip_without_ui_frames() {
     );
     handle.stop();
 }
+
+#[test]
+fn font_scale_slider_only_commits_after_release_not_while_dragging() {
+    use crypto_seguimiento::ui::lifecycle::should_commit_scale_slider;
+
+    // Mientras se arrastra: NO aplicar zoom (solo actualiza el % en pantalla).
+    assert!(!should_commit_scale_slider(
+        true, false, false, false, 145, 100
+    ));
+    assert!(!should_commit_scale_slider(
+        true, true, false, false, 145, 100
+    ));
+
+    // Al soltar el deslizador con un valor nuevo: SÍ aplicar zoom.
+    assert!(should_commit_scale_slider(
+        false, true, false, false, 145, 100
+    ));
+
+    // Al soltar en el mismo valor ya aplicado: no reaplicar innecesariamente.
+    assert!(!should_commit_scale_slider(
+        false, true, false, false, 100, 100
+    ));
+
+    // Al confirmar escribiendo el número en el slider (lost_focus): SÍ aplicar.
+    assert!(should_commit_scale_slider(
+        false, false, true, false, 125, 100
+    ));
+
+    // Al hacer clic directo sobre un punto de la barra: SÍ aplicar.
+    assert!(should_commit_scale_slider(
+        false, false, false, true, 130, 100
+    ));
+}

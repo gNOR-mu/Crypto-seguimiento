@@ -72,3 +72,22 @@ pub fn handle_tray_callback(
     }
     window.request_repaint();
 }
+
+/// Determina si debe aplicarse el nuevo porcentaje del deslizador de tamaño de fuente.
+///
+/// Mientras el usuario arrastra el deslizador (`dragged == true`), nunca se aplica el zoom
+/// para evitar que el redimensionamiento desplace el widget bajo el cursor y salte al 200%.
+/// Solo se aplica al soltar el arrastre (`drag_stopped`), hacer clic suelto o confirmar la edición.
+pub fn should_commit_scale_slider(
+    dragged: bool,
+    drag_stopped: bool,
+    lost_focus: bool,
+    clicked: bool,
+    pending_pct: u16,
+    applied_pct: u16,
+) -> bool {
+    if dragged || pending_pct == applied_pct {
+        return false;
+    }
+    drag_stopped || lost_focus || clicked
+}

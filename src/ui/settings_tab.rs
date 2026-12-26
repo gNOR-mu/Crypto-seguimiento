@@ -51,7 +51,14 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                                 .step_by(5.0)
                                 .suffix("%"),
                             );
-                            if slider_resp.changed() {
+                            if crate::ui::lifecycle::should_commit_scale_slider(
+                                slider_resp.dragged(),
+                                slider_resp.drag_stopped(),
+                                slider_resp.lost_focus(),
+                                slider_resp.clicked(),
+                                app.settings_form.ui_scale_pct,
+                                app.settings.ui_scale_pct,
+                            ) {
                                 next_scale = Some(app.settings_form.ui_scale_pct);
                             }
 
