@@ -104,3 +104,26 @@ pub fn should_auto_lock(
     }
     elapsed_secs >= auto_lock_minutes.saturating_mul(60)
 }
+
+/// Estado en vivo de la comparación entre una contraseña nueva y su confirmación.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordConfirmStatus {
+    /// Campo de confirmación aún vacío (sin aviso visual todavía).
+    Empty,
+    /// Ambas contraseñas coinciden.
+    Matches,
+    /// Las contraseñas no coinciden.
+    Mismatch,
+}
+
+/// Evalúa en tiempo real si la contraseña y su confirmación coinciden.
+pub fn evaluate_password_confirmation(password: &str, confirm: &str) -> PasswordConfirmStatus {
+    if confirm.is_empty() {
+        return PasswordConfirmStatus::Empty;
+    }
+    if password == confirm {
+        PasswordConfirmStatus::Matches
+    } else {
+        PasswordConfirmStatus::Mismatch
+    }
+}

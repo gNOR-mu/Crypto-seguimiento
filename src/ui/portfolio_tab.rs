@@ -570,6 +570,13 @@ fn show_encrypted_backup_bar(app: &mut CryptoApp, ui: &mut egui::Ui, mode: Encry
                     app.tx_form.clear_backup_secrets();
                 }
             });
+            if mode == EncryptedBackupMode::Export {
+                crate::ui::show_password_match_feedback(
+                    ui,
+                    &app.tx_form.backup_password,
+                    &app.tx_form.backup_confirm_password,
+                );
+            }
         });
 }
 

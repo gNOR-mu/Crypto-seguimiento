@@ -1009,6 +1009,11 @@ impl CryptoApp {
                                         .hint_text("Confirmar contraseña maestra")
                                         .desired_width(f32::INFINITY),
                                 );
+                                show_password_match_feedback(
+                                    ui,
+                                    &self.setup_password,
+                                    &self.setup_confirm_password,
+                                );
                                 let submit = (resp.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                                     || ui.button("Crear bóveda cifrada").clicked();
@@ -1264,4 +1269,24 @@ fn configure_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.window_corner_radius = egui::CornerRadius::same(8);
     ctx.set_visuals(visuals);
+}
+
+pub(crate) fn show_password_match_feedback(ui: &mut egui::Ui, password: &str, confirm: &str) {
+    match lifecycle::evaluate_password_confirmation(password, confirm) {
+        lifecycle::PasswordConfirmStatus::Empty => {}
+        lifecycle::PasswordConfirmStatus::Matches => {
+            ui.label(
+                egui::RichText::new("Las contraseñas coinciden.")
+                    .color(COLOR_POSITIVE)
+                    .small(),
+            );
+        }
+        lifecycle::PasswordConfirmStatus::Mismatch => {
+            ui.label(
+                egui::RichText::new("Las contraseñas no coinciden.")
+                    .color(COLOR_NEGATIVE)
+                    .small(),
+            );
+        }
+    }
 }

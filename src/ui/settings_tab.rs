@@ -400,7 +400,14 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     ui.label("Aplicación:");
                     ui.strong("Crypto Seguimiento");
-                    ui.label(egui::RichText::new(format!("v{}", crate::APP_VERSION)).color(COLOR_MUTED));
+                    ui.label(
+                        egui::RichText::new(format!("v{}", crate::APP_VERSION)).color(COLOR_MUTED),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Repositorio:");
+                    ui.hyperlink(crate::APP_REPOSITORY_URL);
                 });
             });
     });
@@ -535,6 +542,11 @@ fn show_security_section(app: &mut CryptoApp, ui: &mut egui::Ui) {
                             );
                             ui.end_row();
                         });
+                    crate::ui::show_password_match_feedback(
+                        ui,
+                        &app.settings_form.new_password,
+                        &app.settings_form.confirm_password,
+                    );
                     ui.add_space(6.0);
                     if ui.button("Activar contraseña maestra").clicked() {
                         enable_master_password(app);
@@ -596,6 +608,11 @@ fn show_security_section(app: &mut CryptoApp, ui: &mut egui::Ui) {
                             );
                             ui.end_row();
                         });
+                    crate::ui::show_password_match_feedback(
+                        ui,
+                        &app.settings_form.new_password,
+                        &app.settings_form.confirm_password,
+                    );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button("Cambiar contraseña maestra").clicked() {

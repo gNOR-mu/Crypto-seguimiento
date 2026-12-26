@@ -952,4 +952,12 @@ fn font_scale_slider_only_commits_after_release_not_while_dragging() {
 fn app_version_matches_expected_release() {
     assert_eq!(crypto_seguimiento::APP_VERSION, "0.2.0");
     assert_eq!(crypto_seguimiento::APP_VERSION, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        crypto_seguimiento::app_window_title(),
+        "Crypto Seguimiento v0.2.0 — Precios y Portafolio CLP"
+    );
+    assert_eq!(
+        crypto_seguimiento::APP_REPOSITORY_URL,
+        "https://github.com/gNOR-mu/Crypto-seguimiento"
+    );
 }

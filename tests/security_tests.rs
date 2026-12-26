@@ -19,7 +19,9 @@ use crypto_seguimiento::security::{
     self, EnvelopePurpose, KdfParams, MasterKey, PASSWORD_HEADER_LEN, SecurityError,
 };
 use crypto_seguimiento::storage::{StorageError, Store, VaultFileStatus, VaultMode};
-use crypto_seguimiento::ui::lifecycle::should_auto_lock;
+use crypto_seguimiento::ui::lifecycle::{
+    PasswordConfirmStatus, evaluate_password_confirmation, should_auto_lock,
+};
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -499,4 +501,28 @@ fn auto_lock_decision_logic() {
     // Al alcanzar o superar el umbral: bloquea.
     assert!(should_auto_lock(true, false, 15, 15 * 60));
     assert!(should_auto_lock(true, false, 15, 20 * 60));
+}
+
+#[test]
+fn password_confirmation_feedback_reports_empty_match_and_mismatch() {
+    assert_eq!(
+        evaluate_password_confirmation("", ""),
+        PasswordConfirmStatus::Empty
+    );
+    assert_eq!(
+        evaluate_password_confirmation("contrasena123", ""),
+        PasswordConfirmStatus::Empty
+    );
+    assert_eq!(
+        evaluate_password_confirmation("contrasena123", "contrasena"),
+        PasswordConfirmStatus::Mismatch
+    );
+    assert_eq!(
+        evaluate_password_confirmation("", "algo"),
+        PasswordConfirmStatus::Mismatch
+    );
+    assert_eq!(
+        evaluate_password_confirmation("contrasena123", "contrasena123"),
+        PasswordConfirmStatus::Matches
+    );
 }

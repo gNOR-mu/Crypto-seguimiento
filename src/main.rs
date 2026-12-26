@@ -55,7 +55,7 @@ fn main() -> eframe::Result<()> {
     registry.register(coingecko.clone());
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Crypto Seguimiento — Precios y Portafolio CLP")
+        .with_title(crypto_seguimiento::app_window_title())
         .with_inner_size([1120.0, 740.0])
         .with_min_inner_size([880.0, 560.0]);
 
