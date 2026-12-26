@@ -2,6 +2,13 @@
 
 Resumen de cambios por versión de **Crypto Seguimiento**.
 
+## [0.3.1] - 2026-12-26
+### Agregado
+- Indicadores de color (`🟢` ganancia, `🔴` pérdida, `⚪` equilibrio) junto a la ganancia/pérdida no realizada (`G/P`) en el tooltip de la bandeja del sistema.
+
+### Corregido
+- Se desactivó la apertura del menú contextual con clic izquierdo en el ícono de la bandeja del sistema (`with_menu_on_left_click(false)`), evitando que el menú se abra y cierre al instante al enfocar la ventana.
+
 ## [0.3.0] - 2026-12-26
 ### Agregado
 - Backend multiplataforma Unix (`src/platform/unix.rs`) para compatibilidad *best-effort* con **Linux** y **macOS**:
