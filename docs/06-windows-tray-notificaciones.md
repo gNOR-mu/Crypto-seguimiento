@@ -31,6 +31,10 @@ La aplicación debe operar cómodamente en el escritorio de Windows:
 - Se gestiona la clave de usuario actual `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` bajo el nombre `CryptoSeguimiento`, apuntando entre comillas a `std::env::current_exe()`.
 - Al usar `HKEY_CURRENT_USER` en vez de `HKEY_LOCAL_MACHINE`, el usuario puede activar o desactivar el arranque automático libremente sin diálogos UAC ni permisos de administrador.
 
+### 4. Instancia única y comportamiento al cerrar (`windows-sys`)
+- **Instancia única:** Al iniciar `main()`, se crea un *Named Mutex* de sesión (`Local\CryptoSeguimiento_v1_SingleInstance` vía `CreateMutexW`). Si Windows responde `ERROR_ALREADY_EXISTS`, la segunda ejecución señaliza un *Named Event* (`Local\CryptoSeguimiento_v1_ShowWindow`) para que la instancia ya abierta restaure y enfoque su ventana (incluso si estaba oculta en la bandeja) y termina inmediatamente sin abrir procesos ni íconos duplicados.
+- **Seguir ejecutando al cerrar:** Activado por defecto (`minimize_to_tray = true`) y persistido inmediatamente al cambiarlo en *Ajustes*. Si el usuario lo desactiva, cerrar la ventana (`X`) libera explícitamente el ícono de la bandeja, detiene el poller, libera el mutex y termina el proceso por completo.
+
 ## Consecuencias
 
 - Las dependencias específicas de Windows están aisladas en `src/platform/windows.rs` mediante `#[cfg(target_os = "windows")]`, con un módulo equivalente `src/platform/stub.rs` para pruebas y desarrollo en otros sistemas operativos.

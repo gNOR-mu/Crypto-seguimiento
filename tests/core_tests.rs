@@ -630,3 +630,28 @@ fn poller_run_once_persists_snapshot_and_triggers_oneshot_alert() {
     assert!(rules[0].last_triggered_at.is_some());
     assert_eq!(store.list_alert_events(10).unwrap().len(), 1);
 }
+
+#[test]
+fn single_instance_guard_prevents_multiple_instances_and_releases_on_drop() {
+    use crypto_seguimiento::platform::SingleInstanceGuard;
+
+    let key = "CryptoSeguimiento_TestUniqueInstance";
+    let first = SingleInstanceGuard::acquire_named(key)
+        .expect("acquire first")
+        .expect("first instance must succeed");
+
+    // Una segunda adquisición con la misma clave debe ser rechazada.
+    let second = SingleInstanceGuard::acquire_named(key).expect("acquire second");
+    assert!(
+        second.is_none(),
+        "no debe permitirse una segunda instancia activa simultánea"
+    );
+
+    // Al liberar la primera instancia, una nueva ejecución vuelve a permitirse.
+    drop(first);
+    let third = SingleInstanceGuard::acquire_named(key).expect("acquire third");
+    assert!(
+        third.is_some(),
+        "tras cerrar la instancia previa debe poder iniciarse nuevamente"
+    );
+}

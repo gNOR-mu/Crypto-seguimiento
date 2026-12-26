@@ -121,7 +121,12 @@ impl PollerHandle {
             .unwrap_or_else(|_| PollerStatus::new(10))
     }
 
-    /// Detiene el hilo del poller de forma ordenada.
+    /// Señaliza al hilo del poller que termine sin bloquear el hilo de interfaz.
+    pub fn stop_nonblocking(&self) {
+        let _ = self.cmd_tx.send(PollerCommand::Stop);
+    }
+
+    /// Detiene el hilo del poller de forma ordenada esperando su finalización.
     pub fn stop(&mut self) {
         let _ = self.cmd_tx.send(PollerCommand::Stop);
         if let Some(handle) = self.join.take() {

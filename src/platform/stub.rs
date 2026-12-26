@@ -1,9 +1,50 @@
-//! Implementación stub para sistemas distintos de Windows (permite ejecutar pruebas
+//! Implementación stub/portable para sistemas distintos de Windows (permite ejecutar pruebas
 //! unitarias y compilación local en Linux/macOS sin dependencias GTK/WinRT).
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::platform::TrayAction;
+
+const DEFAULT_INSTANCE_KEY: &str = "CryptoSeguimiento_v1";
+
+fn active_locks() -> &'static Mutex<HashSet<String>> {
+    static LOCKS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Guardia de instancia única portable utilizada fuera de Windows y en pruebas unitarias.
+pub struct SingleInstanceGuard {
+    key: String,
+}
+
+impl SingleInstanceGuard {
+    pub fn acquire() -> Result<Option<Self>, String> {
+        Self::acquire_named(DEFAULT_INSTANCE_KEY)
+    }
+
+    pub fn acquire_named(key: &str) -> Result<Option<Self>, String> {
+        let mut guard = active_locks()
+            .lock()
+            .map_err(|_| "lock de instancia única envenenado".to_string())?;
+        if !guard.insert(key.to_string()) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            key: key.to_string(),
+        }))
+    }
+
+    pub fn start_show_listener(&mut self, _on_show: Arc<dyn Fn() + Send + Sync>) {}
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = active_locks().lock() {
+            guard.remove(&self.key);
+        }
+    }
+}
 
 pub fn autostart_supported() -> bool {
     false
@@ -23,7 +64,7 @@ pub fn send_notification(_title: &str, _body: &str) -> Result<(), String> {
 
 /// Stub sin efectos visuales del System Tray fuera de Windows.
 pub struct TrayController {
-    last_tooltip: std::sync::Mutex<String>,
+    last_tooltip: Mutex<String>,
 }
 
 impl TrayController {
@@ -33,7 +74,7 @@ impl TrayController {
         _on_wake: Arc<dyn Fn(TrayAction) + Send + Sync>,
     ) -> Result<Self, String> {
         Ok(Self {
-            last_tooltip: std::sync::Mutex::new(initial_tooltip.to_string()),
+            last_tooltip: Mutex::new(initial_tooltip.to_string()),
         })
     }
 

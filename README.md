@@ -10,8 +10,9 @@ Viene preconfigurada para seguir **Uniswap (`UNI`)**, pero permite buscar y agre
 
 - **Seguimiento periódico configurable:** consulta precios automáticamente cada **10 minutos** por defecto (ajustable desde 1 minuto) + botón de **Actualizar ahora**.
 - **Precios en CLP y USD:** muestra cotizaciones en pesos chilenos y dólares junto a la variación de 24h, guardando automáticamente el histórico en **SQLite** local.
-- **Bandeja del sistema (System Tray) con *tooltip* dinámico:**
-  - Al cerrar la ventana (`X`), puede mantenerse corriendo en segundo plano junto al reloj de Windows.
+- **Bandeja del sistema (System Tray) con *tooltip* dinámico e instancia única:**
+  - Garantiza **una sola instancia** en ejecución: si abres el `.exe` nuevamente, restaura y enfoca la ventana existente sin crear procesos ni íconos duplicados.
+  - Incluye la opción **"Seguir ejecutando en segundo plano al cerrar"** (activada por defecto en *Ajustes*); si la desactivas, cerrar la ventana (`X`) termina el proceso por completo.
   - **Al posicionar el mouse sobre el ícono de la bandeja**, muestra los últimos precios obtenidos de las monedas en seguimiento y la hora de actualización (respetando el límite nativo de 127 caracteres de Windows).
   - Menú contextual rápido: *Abrir*, *Actualizar precios ahora*, *Pausar/Reanudar alertas* y *Salir*.
 - **Alertas de escritorio (Windows Toast):**

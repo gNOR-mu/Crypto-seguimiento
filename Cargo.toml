@@ -23,6 +23,7 @@ thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.20"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }
 winreg = "0.55"
 winrt-notification = "0.5"
 

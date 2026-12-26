@@ -55,11 +55,37 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                         );
                         ui.end_row();
 
-                        ui.label("Bandeja del sistema:");
-                        ui.checkbox(
-                            &mut app.settings_form.minimize_to_tray,
-                            "Al cerrar (X), minimizar a la bandeja del sistema en segundo plano",
-                        );
+                        ui.label("Al cerrar la ventana:");
+                        ui.vertical(|ui| {
+                            if ui
+                                .checkbox(
+                                    &mut app.settings_form.minimize_to_tray,
+                                    "Seguir ejecutando en segundo plano al cerrar (bandeja del sistema)",
+                                )
+                                .changed()
+                            {
+                                app.settings.minimize_to_tray = app.settings_form.minimize_to_tray;
+                                match app.store.save_settings(&app.settings) {
+                                    Ok(()) => {
+                                        if app.settings.minimize_to_tray {
+                                            app.set_info("Al cerrar (X) la app seguirá ejecutándose en la bandeja del sistema.");
+                                        } else {
+                                            app.set_info("Al cerrar (X) la app terminará el proceso por completo.");
+                                        }
+                                    }
+                                    Err(err) => {
+                                        app.set_error(format!("Error al guardar preferencia de cierre: {err}"));
+                                    }
+                                }
+                            }
+                            ui.label(
+                                egui::RichText::new(
+                                    "Activada por defecto. Si la desactivas, cerrar con (X) finaliza el proceso.",
+                                )
+                                .color(COLOR_MUTED)
+                                .small(),
+                            );
+                        });
                         ui.end_row();
 
                         ui.label("Inicio con Windows:");

@@ -10,6 +10,7 @@ mod simulator_tab;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 
 use chrono::{DateTime, Local, Utc};
@@ -21,7 +22,7 @@ use crate::domain::{
     ReferenceMode, RuleType, Settings, Transaction, TransactionType,
 };
 use crate::platform::tooltip::format_tray_tooltip;
-use crate::platform::{TrayAction, TrayController};
+use crate::platform::{SingleInstanceGuard, TrayAction, TrayController};
 use crate::poller::{PollUpdate, PollerHandle, PollerStatus};
 use crate::portfolio;
 use crate::provider::ProviderRegistry;
@@ -185,6 +186,8 @@ pub struct CryptoApp {
     pub(crate) poller: PollerHandle,
     poll_rx: Receiver<PollUpdate>,
     tray: Option<TrayController>,
+    single_instance: Option<SingleInstanceGuard>,
+    force_close: Arc<AtomicBool>,
     allow_close: bool,
 
     pub(crate) active_tab: ActiveTab,
@@ -209,18 +212,31 @@ pub struct CryptoApp {
 }
 
 impl CryptoApp {
-    /// Inicializa la aplicación, carga el estado desde SQLite, registra el System Tray
-    /// y arranca el hilo periódico de actualización.
+    /// Inicializa la aplicación, carga el estado desde SQLite, registra el System Tray,
+    /// escucha solicitudes de instancia única y arranca el hilo periódico de actualización.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         store: Store,
         registry: ProviderRegistry,
         coingecko: Arc<CoinGeckoProvider>,
+        mut single_instance: Option<SingleInstanceGuard>,
     ) -> Self {
         configure_visuals(&cc.egui_ctx);
 
         let settings = store.get_settings().unwrap_or_default();
         let (poll_tx, poll_rx) = mpsc::channel();
+        let force_close = Arc::new(AtomicBool::new(false));
+
+        // Si el usuario abre el .exe nuevamente mientras ya corre, restaurar esta ventana.
+        if let Some(ref mut guard) = single_instance {
+            let show_ctx = cc.egui_ctx.clone();
+            guard.start_show_listener(Arc::new(move || {
+                show_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                show_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                show_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                show_ctx.request_repaint();
+            }));
+        }
 
         let wake_ctx = cc.egui_ctx.clone();
         let poller = PollerHandle::start(
@@ -232,14 +248,22 @@ impl CryptoApp {
         );
 
         let tray_ctx = cc.egui_ctx.clone();
+        let tray_force_close = Arc::clone(&force_close);
         let tray = TrayController::new(
             "Crypto Seguimiento - Iniciando...",
             settings.alerts_paused,
             Arc::new(move |action| {
-                if matches!(action, TrayAction::OpenWindow) {
-                    tray_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    tray_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    tray_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                match action {
+                    TrayAction::OpenWindow => {
+                        tray_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        tray_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        tray_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    TrayAction::Quit => {
+                        tray_force_close.store(true, Ordering::SeqCst);
+                        tray_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    TrayAction::RefreshNow | TrayAction::ToggleAlerts => {}
                 }
                 tray_ctx.request_repaint();
             }),
@@ -270,6 +294,8 @@ impl CryptoApp {
             poller,
             poll_rx,
             tray,
+            single_instance,
+            force_close,
             allow_close: false,
             active_tab: ActiveTab::Dashboard,
             settings,
@@ -448,27 +474,44 @@ impl CryptoApp {
                     self.toggle_alerts_paused();
                 }
                 TrayAction::Quit => {
-                    self.allow_close = true;
-                    self.poller.stop();
+                    self.shutdown_resources();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }
     }
 
+    fn shutdown_resources(&mut self) {
+        self.allow_close = true;
+        self.force_close.store(true, Ordering::SeqCst);
+        self.poller.stop_nonblocking();
+        self.tray = None;
+        self.single_instance = None;
+    }
+
     fn handle_close_intercept(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
-            if self.settings.minimize_to_tray && self.tray.is_some() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            } else {
-                self.poller.stop();
-            }
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let exiting = self.allow_close
+            || self.force_close.load(Ordering::SeqCst)
+            || !self.settings.minimize_to_tray
+            || self.tray.is_none();
+
+        if exiting {
+            self.shutdown_resources();
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
     }
 }
 
 impl eframe::App for CryptoApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.shutdown_resources();
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_background_events(ctx);
         self.handle_close_intercept(ctx);
@@ -550,11 +593,12 @@ impl eframe::App for CryptoApp {
                     };
                     ui.label(egui::RichText::new(msg).color(color).small());
                 } else {
-                    ui.label(
-                        egui::RichText::new("Listo. Al cerrar la ventana con 'Minimizar a bandeja' activo, seguirá monitoreando en segundo plano.")
-                            .color(COLOR_MUTED)
-                            .small(),
-                    );
+                    let idle_msg = if self.settings.minimize_to_tray {
+                        "Listo. Al cerrar (X), la app seguirá ejecutándose en la bandeja del sistema."
+                    } else {
+                        "Listo. Al cerrar (X), la aplicación terminará el proceso por completo."
+                    };
+                    ui.label(egui::RichText::new(idle_msg).color(COLOR_MUTED).small());
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

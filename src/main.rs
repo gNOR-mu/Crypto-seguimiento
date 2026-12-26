@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crypto_seguimiento::platform::load_app_icon_rgba;
+use crypto_seguimiento::platform::{SingleInstanceGuard, load_app_icon_rgba};
 use crypto_seguimiento::provider::ProviderRegistry;
 use crypto_seguimiento::provider::coingecko::CoinGeckoProvider;
 use crypto_seguimiento::storage::Store;
@@ -10,6 +10,14 @@ use crypto_seguimiento::ui::CryptoApp;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // Garantizar una sola instancia en ejecución. Si ya existe una instancia activa,
+    // se le envía una señal para traer su ventana al frente y este proceso sale limpio.
+    let single_instance = match SingleInstanceGuard::acquire() {
+        Ok(Some(guard)) => Some(guard),
+        Ok(None) => return Ok(()),
+        Err(_) => None,
+    };
+
     let db_path = Store::default_db_path().expect("no se pudo resolver la ruta de datos local");
     let store = Store::open(&db_path).expect("no se pudo inicializar la base de datos SQLite");
     let settings = store.get_settings().unwrap_or_default();
@@ -39,6 +47,14 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Crypto Seguimiento",
         native_options,
-        Box::new(move |cc| Ok(Box::new(CryptoApp::new(cc, store, registry, coingecko)))),
+        Box::new(move |cc| {
+            Ok(Box::new(CryptoApp::new(
+                cc,
+                store,
+                registry,
+                coingecko,
+                single_instance,
+            )))
+        }),
     )
 }

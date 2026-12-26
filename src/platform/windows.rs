@@ -1,13 +1,25 @@
 //! Integración nativa para Windows 10/11:
+//! - Instancia única vía Named Mutex + Named Event Win32 (trae al frente la ventana existente).
 //! - Bandeja del sistema (`tray-icon`) con *tooltip* dinámico de precios al pasar el mouse.
 //! - Notificaciones Toast nativas (`winrt-notification`).
 //! - Inicio automático por usuario vía Registro `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`winreg`).
 
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::ptr;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
 
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent,
+    WaitForMultipleObjects,
+};
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
 use winrt_notification::{Duration as ToastDuration, Sound, Toast};
@@ -17,6 +29,127 @@ use crate::platform::{TrayAction, load_app_icon_rgba};
 
 const RUN_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_VALUE_NAME: &str = "CryptoSeguimiento";
+const DEFAULT_INSTANCE_KEY: &str = "CryptoSeguimiento_v1";
+
+/// Guardia de instancia única en Windows basada en un *Named Mutex* de sesión (`Local\...`).
+///
+/// Si ya existe un proceso activo, señala el *Named Event* de la primera instancia para
+/// restaurar su ventana y retorna `Ok(None)` para que el proceso duplicado termine de inmediato.
+pub struct SingleInstanceGuard {
+    mutex_handle: usize,
+    show_event_handle: usize,
+    stop_event_handle: usize,
+    listener: Option<JoinHandle<()>>,
+}
+
+impl SingleInstanceGuard {
+    /// Adquiere el bloqueo global de instancia única por defecto de la aplicación.
+    pub fn acquire() -> Result<Option<Self>, String> {
+        Self::acquire_named(DEFAULT_INSTANCE_KEY)
+    }
+
+    /// Adquiere un bloqueo de instancia única con un identificador específico.
+    pub fn acquire_named(key: &str) -> Result<Option<Self>, String> {
+        let mutex_name = to_wide_null(&format!("Local\\{key}_SingleInstance"));
+        let event_name = to_wide_null(&format!("Local\\{key}_ShowWindow"));
+
+        // SAFETY: Llamadas Win32 estándar con cadenas UTF-16 terminadas en nulo.
+        unsafe {
+            let mutex: HANDLE = CreateMutexW(ptr::null(), 0, mutex_name.as_ptr());
+            if mutex.is_null() {
+                return Err(format!(
+                    "no se pudo crear el mutex de instancia única (Win32 error {})",
+                    GetLastError()
+                ));
+            }
+
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                // Otra instancia ya está corriendo: avisarle para que muestre su ventana y salir.
+                CloseHandle(mutex);
+                let existing_ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+                if !existing_ev.is_null() {
+                    SetEvent(existing_ev);
+                    CloseHandle(existing_ev);
+                }
+                return Ok(None);
+            }
+
+            // Auto-reset event para escuchar solicitudes de mostrar ventana de futuras ejecuciones.
+            let show_ev = CreateEventW(ptr::null(), 0, 0, event_name.as_ptr());
+            // Manual-reset event sin nombre para detener ordenadamente el hilo de escucha.
+            let stop_ev = CreateEventW(ptr::null(), 1, 0, ptr::null());
+
+            Ok(Some(Self {
+                mutex_handle: mutex as usize,
+                show_event_handle: show_ev as usize,
+                stop_event_handle: stop_ev as usize,
+                listener: None,
+            }))
+        }
+    }
+
+    /// Inicia un hilo liviano que despierta la ventana principal cuando el usuario vuelve a
+    /// ejecutar el `.exe` mientras esta instancia sigue abierta o minimizada en la bandeja.
+    pub fn start_show_listener(&mut self, on_show: Arc<dyn Fn() + Send + Sync>) {
+        if self.listener.is_some() || self.show_event_handle == 0 || self.stop_event_handle == 0 {
+            return;
+        }
+        let stop_h = self.stop_event_handle;
+        let show_h = self.show_event_handle;
+
+        let handle = thread::Builder::new()
+            .name("single-instance-listener".to_string())
+            .spawn(move || {
+                let handles = [stop_h as HANDLE, show_h as HANDLE];
+                loop {
+                    // SAFETY: Ambos handles permanecen válidos hasta que Drop señaliza stop_h y hace join.
+                    let wait = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                    if wait == WAIT_OBJECT_0 {
+                        // stop_event señalizado -> salir limpiamente.
+                        break;
+                    }
+                    if wait == WAIT_OBJECT_0 + 1 {
+                        on_show();
+                    } else {
+                        break;
+                    }
+                }
+            })
+            .ok();
+
+        self.listener = handle;
+    }
+}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        // SAFETY: Señalizamos stop_event y esperamos al hilo antes de cerrar los handles Win32.
+        unsafe {
+            if self.stop_event_handle != 0 {
+                SetEvent(self.stop_event_handle as HANDLE);
+            }
+            if let Some(handle) = self.listener.take() {
+                let _ = handle.join();
+            }
+            if self.stop_event_handle != 0 {
+                CloseHandle(self.stop_event_handle as HANDLE);
+                self.stop_event_handle = 0;
+            }
+            if self.show_event_handle != 0 {
+                CloseHandle(self.show_event_handle as HANDLE);
+                self.show_event_handle = 0;
+            }
+            if self.mutex_handle != 0 {
+                CloseHandle(self.mutex_handle as HANDLE);
+                self.mutex_handle = 0;
+            }
+        }
+    }
+}
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(Some(0)).collect()
+}
 
 /// Indica que el inicio automático nativo está soportado en Windows.
 pub fn autostart_supported() -> bool {
