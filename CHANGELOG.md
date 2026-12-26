@@ -10,10 +10,15 @@ Resumen de cambios por versión de **Crypto Seguimiento**.
   - Notificaciones de escritorio (`notify-send` en Linux, `osascript` en macOS).
   - Inicio automático (`.desktop` XDG en Linux, `LaunchAgent` `.plist` en macOS) con etiquetas adaptadas en Ajustes.
   - Ícono nativo en la barra de menú de macOS (`tray-icon`) y degradación limpia en Linux para evitar ocultar la ventana sin bandeja disponible.
+- Historial persistente de simulaciones de venta en SQLite (`sale_simulations`) filtrado por criptomoneda, con botón **Guardar simulación**, acciones **Cargar** / **Eliminar** por fila y botón **Eliminar historial de {moneda}** para comparar escenarios fácilmente.
+- Archivo `LICENSE` (MIT) y capturas/badges actualizados en `README.md`.
 - Nota explícita de compatibilidad: el desarrollo principal se enfoca en **Windows**; Linux y macOS se mantienen compatibles en modo *best-effort* sin garantía de funcionamiento completo.
 
 ### Cambiado
-- Ícono actualizado.
+- Ícono actualizado (migrado a `assets/icon.ico`).
+
+### Corregido
+- Diseño del **Simulador de Venta** alineado con **Resumen** y **Portafolio**, corrigiendo el apilado vertical de las tarjetas métricas (`metric_cards_grid`) para evitar desbordamientos horizontales.
 
 ## [0.2.2] - 2026-12-26
 ### Corregido
