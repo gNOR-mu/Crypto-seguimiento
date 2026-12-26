@@ -265,6 +265,10 @@ pub struct AlertEvent {
     pub triggered_at: DateTime<Utc>,
 }
 
+/// Límites permitidos para el porcentaje de tamaño de fuente / escala de interfaz.
+pub const MIN_UI_SCALE_PCT: u16 = 80;
+pub const MAX_UI_SCALE_PCT: u16 = 200;
+
 /// Preferencias persistentes del usuario.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
@@ -274,6 +278,14 @@ pub struct Settings {
     pub autostart_windows: bool,
     pub minimize_to_tray: bool,
     pub alerts_paused: bool,
+    pub ui_scale_pct: u16,
+}
+
+impl Settings {
+    /// Retorna el factor de zoom de `egui` acotado al rango válido (`0.80` – `2.00`).
+    pub fn ui_scale_factor(&self) -> f32 {
+        f32::from(self.ui_scale_pct.clamp(MIN_UI_SCALE_PCT, MAX_UI_SCALE_PCT)) / 100.0
+    }
 }
 
 impl Default for Settings {
@@ -285,6 +297,7 @@ impl Default for Settings {
             autostart_windows: false,
             minimize_to_tray: true,
             alerts_paused: false,
+            ui_scale_pct: 100,
         }
     }
 }

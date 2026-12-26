@@ -118,8 +118,20 @@ cargo fmt --check
 ## Uso rápido
 
 1. **Resumen:** verifica el precio actual de **UNI** en CLP y USD, tu balance total y el estado de la próxima actualización.
-2. **Portafolio:** registra tus compras y ventas ingresando el monto real en CLP (o usa **Autocompletar** con el precio vigente) y exporta respaldos en CSV/JSON cuando necesites.
+2. **Portafolio:** registra tus compras y ventas ingresando **Monto Total CLP + Precio Unit. CLP** (calcula automáticamente las monedas) o cantidad manual, y exporta respaldos en CSV/JSON cuando necesites.
 3. **Alertas:** crea reglas por precio o variación porcentual (manual o sobre tu costo promedio DCA) y valida las notificaciones con **Probar notificación de escritorio**.
 4. **Simulador de Venta:** selecciona una moneda, elige `25%`, `50%`, `100%` o una cantidad manual y prueba distintos precios objetivo en CLP o USD.
-5. **Ajustes:** ajusta el intervalo de consulta (por defecto 10 min), activa el inicio automático con Windows o busca y agrega más criptomonedas.
-6. **Bandeja del sistema:** al cerrar la ventana con `X`, la app continúa en el área de notificación; pasa el mouse sobre el ícono para ver los últimos precios al instante.
+5. **Ajustes:** ajusta el **tamaño de fuente / escala de interfaz** (`80%` – `200%`), el intervalo de consulta (por defecto 10 min), el comportamiento al cerrar, el inicio automático con Windows o busca y agrega más criptomonedas.
+6. **Ícono de la aplicación:** `assets/icon.png` es la fuente única de verdad; al compilar (`cargo build --release`), `build.rs` genera automáticamente el recurso Win32 `.ico` embebido en el `.exe` y reutiliza el mismo ícono en la ventana, la bandeja del sistema, las notificaciones Toast y la cabecera de la interfaz.
+
+---
+
+## Aviso importante
+
+> **Proyecto *vibecodeado*, sin auditoría, NO apto para finanzas ni seguridad criptográfica:**
+> - Esta aplicación fue desarrollada mediante *vibecoding* con asistencia de inteligencia artificial y **su código fuente no ha sido auditado**.
+> - **No es apta para uso en finanzas** (inversión, trading, contabilidad, control tributario ni gestión de capital real) y **no debe utilizarse con fines financieros**.
+> - **No está pensada ni diseñada para ser criptográficamente segura** y **no debe emplearse con fines de seguridad criptográfica** ni para almacenar claves privadas, frases semilla o información sensible.
+> - Su uso es estrictamente experimental/educativo y bajo total responsabilidad del usuario.
+
+

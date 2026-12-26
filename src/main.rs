@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crypto_seguimiento::platform::{SingleInstanceGuard, load_app_icon_rgba};
+use crypto_seguimiento::platform::{SingleInstanceGuard, load_app_icon_rgba_resized};
 use crypto_seguimiento::provider::ProviderRegistry;
 use crypto_seguimiento::provider::coingecko::CoinGeckoProvider;
 use crypto_seguimiento::storage::Store;
@@ -31,7 +31,7 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([1120.0, 740.0])
         .with_min_inner_size([880.0, 560.0]);
 
-    if let Some((rgba, width, height)) = load_app_icon_rgba() {
+    if let Some((rgba, width, height)) = load_app_icon_rgba_resized(256) {
         viewport = viewport.with_icon(Arc::new(egui::IconData {
             rgba,
             width,
