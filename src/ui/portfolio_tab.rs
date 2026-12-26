@@ -14,7 +14,8 @@ use crate::domain::format::{
 };
 use crate::domain::{Transaction, TransactionType};
 use crate::ioexport;
-use crate::ui::{COLOR_MUTED, COLOR_NEGATIVE, COLOR_POSITIVE, CryptoApp, pnl_color};
+use crate::portfolio;
+use crate::ui::{COLOR_ACCENT, COLOR_MUTED, COLOR_NEGATIVE, COLOR_POSITIVE, CryptoApp, pnl_color};
 
 pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
     // 1. Formulario de registro de operación + Exportar/Importar.
@@ -79,59 +80,99 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                     );
                     ui.end_row();
 
-                    ui.label("Cantidad:");
+                    ui.label("Monto Total CLP:");
                     ui.add(
-                        egui::TextEdit::singleline(&mut app.tx_form.quantity_str)
-                            .hint_text("ej. 15.5")
-                            .desired_width(110.0),
+                        egui::TextEdit::singleline(&mut app.tx_form.total_clp_str)
+                            .hint_text("ej. 100000")
+                            .desired_width(115.0),
                     );
 
-                    ui.label("Monto Total CLP:");
+                    ui.label("Precio Unit. CLP:");
                     ui.horizontal(|ui| {
                         ui.add(
-                            egui::TextEdit::singleline(&mut app.tx_form.total_clp_str)
-                                .hint_text("ej. 100000")
-                                .desired_width(110.0),
+                            egui::TextEdit::singleline(&mut app.tx_form.unit_clp_str)
+                                .hint_text("ej. 6500")
+                                .desired_width(105.0),
                         );
                         if ui
-                            .small_button("Autocompletar")
+                            .small_button("Actual")
+                            .on_hover_text("Usa la última cotización CLP conocida para esta moneda")
+                            .clicked()
+                        {
+                            fill_unit_price_from_latest(app);
+                        }
+                    });
+
+                    ui.label("Cantidad:");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.tx_form.quantity_str)
+                                .hint_text("auto si vacío")
+                                .desired_width(105.0),
+                        );
+                        if ui
+                            .small_button("Calcular")
                             .on_hover_text(
-                                "Calcula el total en CLP usando el último precio conocido",
+                                "Calcula el campo faltante a partir de los otros dos (ej. Total CLP / Precio Unit. CLP)",
                             )
                             .clicked()
                         {
-                            autocomplete_total_from_latest(app);
+                            calculate_missing_tx_field(app);
                         }
                     });
+                    ui.end_row();
 
                     ui.label("Comisión CLP:");
                     ui.add(
                         egui::TextEdit::singleline(&mut app.tx_form.fee_clp_str)
                             .hint_text("0")
-                            .desired_width(90.0),
+                            .desired_width(115.0),
                     );
-                    ui.end_row();
 
                     ui.label("Precio Unit. USD (opc.):");
                     ui.add(
                         egui::TextEdit::singleline(&mut app.tx_form.unit_usd_str)
                             .hint_text("auto")
-                            .desired_width(110.0),
+                            .desired_width(105.0),
                     );
 
                     ui.label("Notas:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.tx_form.notes)
-                            .hint_text("Exchange, comentario...")
-                            .desired_width(220.0),
-                    );
-
-                    ui.label("");
-                    if ui.button("Guardar operación").clicked() {
-                        submit_transaction(app);
-                    }
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut app.tx_form.notes)
+                                .hint_text("Exchange, comentario...")
+                                .desired_width(155.0),
+                        );
+                        if ui.button("Guardar operación").clicked() {
+                            submit_transaction(app);
+                        }
+                    });
                     ui.end_row();
                 });
+
+            // Vista previa en vivo del cálculo automático (ej. Total CLP + Precio Unit. CLP -> Cantidad).
+            ui.add_space(4.0);
+            if let Ok((qty, unit_clp, total_clp)) = parse_and_resolve_form_amounts(app) {
+                let symbol = app.asset_symbol(&app.tx_form.asset_id);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Cálculo: {} {symbol} × {} = {}",
+                        format_qty(qty),
+                        format_clp(unit_clp),
+                        format_clp(total_clp)
+                    ))
+                    .color(COLOR_ACCENT)
+                    .small(),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new(
+                        "Tip: ingresa Monto Total CLP + Precio Unit. CLP (dejando Cantidad vacía) para calcular automáticamente las monedas.",
+                    )
+                    .color(COLOR_MUTED)
+                    .small(),
+                );
+            }
         });
 
     ui.add_space(10.0);
@@ -289,42 +330,77 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
     }
 }
 
-fn autocomplete_total_from_latest(app: &mut CryptoApp) {
-    let Ok(qty) = parse_decimal_input(&app.tx_form.quantity_str) else {
-        app.set_error("Ingresa primero una cantidad válida para autocompletar.");
-        return;
-    };
-    if qty <= Decimal::ZERO {
-        app.set_error("La cantidad debe ser mayor a 0.");
-        return;
+fn parse_optional_form_decimal(raw: &str, field_name: &str) -> Result<Option<Decimal>, String> {
+    if raw.trim().is_empty() {
+        return Ok(None);
     }
+    parse_decimal_input(raw)
+        .map(Some)
+        .map_err(|_| format!("{field_name} no es un número válido."))
+}
+
+fn parse_and_resolve_form_amounts(app: &CryptoApp) -> Result<(Decimal, Decimal, Decimal), String> {
+    let qty = parse_optional_form_decimal(&app.tx_form.quantity_str, "Cantidad")?;
+    let unit_clp = parse_optional_form_decimal(&app.tx_form.unit_clp_str, "Precio Unit. CLP")?;
+    let total_clp = parse_optional_form_decimal(&app.tx_form.total_clp_str, "Monto Total CLP")?;
+    portfolio::resolve_transaction_amounts(qty, unit_clp, total_clp)
+}
+
+fn fill_unit_price_from_latest(app: &mut CryptoApp) {
     let Some(snap) = app.latest_prices.get(&app.tx_form.asset_id) else {
         app.set_error("Aún no hay precio reciente para esta moneda.");
         return;
     };
-    let total = (qty * snap.price_clp).round_dp(2);
-    app.tx_form.total_clp_str = total.to_string();
-    if snap.price_usd > Decimal::ZERO {
-        app.tx_form.unit_usd_str = snap.price_usd.round_dp(4).to_string();
+    app.tx_form.unit_clp_str = snap.price_clp.round_dp(2).normalize().to_string();
+    if snap.price_usd > Decimal::ZERO && app.tx_form.unit_usd_str.trim().is_empty() {
+        app.tx_form.unit_usd_str = snap.price_usd.round_dp(4).normalize().to_string();
     }
-    app.set_info("Monto autocompletado usando la última cotización disponible.");
+    app.set_info("Precio unitario CLP rellenado con la última cotización disponible.");
+}
+
+fn calculate_missing_tx_field(app: &mut CryptoApp) {
+    let qty_empty = app.tx_form.quantity_str.trim().is_empty();
+    let unit_empty = app.tx_form.unit_clp_str.trim().is_empty();
+    let total_empty = app.tx_form.total_clp_str.trim().is_empty();
+
+    // Si los 3 campos tienen valor, priorizar recalcular Cantidad desde Total CLP / Precio Unit. CLP.
+    let res = if !qty_empty && !unit_empty && !total_empty {
+        let unit = parse_optional_form_decimal(&app.tx_form.unit_clp_str, "Precio Unit. CLP");
+        let total = parse_optional_form_decimal(&app.tx_form.total_clp_str, "Monto Total CLP");
+        match (unit, total) {
+            (Ok(u), Ok(t)) => portfolio::resolve_transaction_amounts(None, u, t),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        }
+    } else {
+        parse_and_resolve_form_amounts(app)
+    };
+
+    match res {
+        Ok((qty, unit_clp, total_clp)) => {
+            if qty_empty || (!unit_empty && !total_empty) {
+                app.tx_form.quantity_str = format_qty(qty);
+            }
+            if unit_empty {
+                app.tx_form.unit_clp_str = unit_clp.round_dp(2).normalize().to_string();
+            }
+            if total_empty {
+                app.tx_form.total_clp_str = total_clp.round_dp(2).normalize().to_string();
+            }
+            app.set_info("Cálculo completado.");
+        }
+        Err(err) => app.set_error(err),
+    }
 }
 
 fn submit_transaction(app: &mut CryptoApp) {
-    let qty = match parse_decimal_input(&app.tx_form.quantity_str) {
-        Ok(v) if v > Decimal::ZERO => v,
-        _ => {
-            app.set_error("Ingresa una cantidad válida mayor a 0.");
+    let (qty, unit_price_clp, total_clp) = match parse_and_resolve_form_amounts(app) {
+        Ok(vals) => vals,
+        Err(err) => {
+            app.set_error(err);
             return;
         }
     };
-    let total_clp = match parse_decimal_input(&app.tx_form.total_clp_str) {
-        Ok(v) if v >= Decimal::ZERO => v,
-        _ => {
-            app.set_error("Ingresa un monto total en CLP válido.");
-            return;
-        }
-    };
+
     let fee_clp = if app.tx_form.fee_clp_str.trim().is_empty() {
         Decimal::ZERO
     } else {
@@ -348,7 +424,6 @@ fn submit_transaction(app: &mut CryptoApp) {
         }
     };
 
-    let unit_price_clp = total_clp / qty;
     let mut unit_price_usd = if app.tx_form.unit_usd_str.trim().is_empty() {
         Decimal::ZERO
     } else {
@@ -385,12 +460,18 @@ fn submit_transaction(app: &mut CryptoApp) {
     match app.store.create_transaction(&tx) {
         Ok(_) => {
             app.tx_form.quantity_str.clear();
+            app.tx_form.unit_clp_str.clear();
             app.tx_form.total_clp_str.clear();
             app.tx_form.fee_clp_str = "0".to_string();
             app.tx_form.unit_usd_str.clear();
             app.tx_form.notes.clear();
             app.reload_from_store();
-            app.set_info("Operación registrada en el portafolio.");
+            app.set_info(format!(
+                "Operación registrada ({} {} a {}).",
+                format_qty(qty),
+                tx.symbol,
+                format_clp(unit_price_clp)
+            ));
         }
         Err(err) => app.set_error(format!("No se pudo guardar la operación: {err}")),
     }

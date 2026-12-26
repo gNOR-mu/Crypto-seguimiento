@@ -655,3 +655,36 @@ fn single_instance_guard_prevents_multiple_instances_and_releases_on_drop() {
         "tras cerrar la instancia previa debe poder iniciarse nuevamente"
     );
 }
+
+#[test]
+fn resolve_transaction_amounts_computes_quantity_from_clp_total_and_unit_price() {
+    // Caso principal: $100.000 CLP comprados a $6.500 CLP/UNI -> 15.38461538 UNI
+    let (qty, unit, total) =
+        portfolio::resolve_transaction_amounts(None, Some(dec("6500")), Some(dec("100000")))
+            .expect("debe calcular cantidad desde CLP y precio unitario");
+    assert_eq!(qty, dec("15.38461538"));
+    assert_eq!(unit, dec("6500"));
+    assert_eq!(total, dec("100000"));
+
+    // Cantidad + precio unitario -> Total CLP
+    let (qty2, unit2, total2) =
+        portfolio::resolve_transaction_amounts(Some(dec("10")), Some(dec("6450")), None)
+            .expect("debe calcular total CLP");
+    assert_eq!(qty2, dec("10"));
+    assert_eq!(unit2, dec("6450"));
+    assert_eq!(total2, dec("64500"));
+
+    // Cantidad + Total CLP -> Precio unitario CLP
+    let (qty3, unit3, total3) =
+        portfolio::resolve_transaction_amounts(Some(dec("20")), None, Some(dec("130000")))
+            .expect("debe calcular precio unitario");
+    assert_eq!(qty3, dec("20"));
+    assert_eq!(unit3, dec("6500"));
+    assert_eq!(total3, dec("130000"));
+
+    // Menos de 2 campos -> error descriptivo
+    assert!(portfolio::resolve_transaction_amounts(None, Some(dec("6500")), None).is_err());
+    assert!(
+        portfolio::resolve_transaction_amounts(None, Some(dec("0")), Some(dec("100000"))).is_err()
+    );
+}

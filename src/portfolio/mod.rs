@@ -251,3 +251,64 @@ pub fn simulate_sale(
         exceeds_holdings,
     })
 }
+
+/// Resuelve `(cantidad, precio_unitario_clp, total_clp)` a partir de al menos dos de esos
+/// tres valores, permitiendo ingresar una operación indicando monto en CLP y precio unitario
+/// para calcular automáticamente la cantidad de criptomoneda (o viceversa).
+pub fn resolve_transaction_amounts(
+    quantity: Option<Decimal>,
+    unit_price_clp: Option<Decimal>,
+    total_clp: Option<Decimal>,
+) -> Result<(Decimal, Decimal, Decimal), String> {
+    if let Some(q) = quantity
+        && q <= Decimal::ZERO
+    {
+        return Err("la cantidad debe ser mayor a 0".to_string());
+    }
+    if let Some(u) = unit_price_clp
+        && u <= Decimal::ZERO
+    {
+        return Err("el precio unitario CLP debe ser mayor a 0".to_string());
+    }
+    if let Some(t) = total_clp
+        && t < Decimal::ZERO
+    {
+        return Err("el monto total CLP no puede ser negativo".to_string());
+    }
+
+    match (quantity, unit_price_clp, total_clp) {
+        // Caso principal: monto en CLP + precio unitario CLP -> calcular cantidad de cripto.
+        (None, Some(u), Some(t)) => {
+            if t <= Decimal::ZERO {
+                return Err(
+                    "el monto total CLP debe ser mayor a 0 para calcular la cantidad".to_string(),
+                );
+            }
+            let qty = (t / u).round_dp(8).normalize();
+            if qty <= Decimal::ZERO {
+                return Err("la cantidad calculada resulta 0; revisa los montos".to_string());
+            }
+            Ok((qty, u, t))
+        }
+        // Cantidad + precio unitario CLP -> calcular monto total CLP.
+        (Some(q), Some(u), None) => {
+            let total = (q * u).round_dp(2).normalize();
+            Ok((q, u, total))
+        }
+        // Cantidad + monto total CLP -> calcular precio unitario CLP.
+        (Some(q), None, Some(t)) => {
+            let unit = if t > Decimal::ZERO {
+                (t / q).round_dp(6).normalize()
+            } else {
+                Decimal::ZERO
+            };
+            Ok((q, unit, t))
+        }
+        // Los tres valores ingresados explícitamente.
+        (Some(q), Some(u), Some(t)) => Ok((q, u, t)),
+        _ => Err(
+            "ingresa al menos dos campos entre Monto Total CLP, Precio Unit. CLP y Cantidad"
+                .to_string(),
+        ),
+    }
+}
