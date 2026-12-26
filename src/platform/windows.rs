@@ -22,10 +22,10 @@ use windows_sys::Win32::System::Threading::{
 };
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
-use winrt_notification::{Duration as ToastDuration, Sound, Toast};
+use winrt_notification::{Duration as ToastDuration, IconCrop, Sound, Toast};
 
 use crate::platform::tooltip::{MAX_WINDOWS_TOOLTIP_UTF16, truncate_utf16};
-use crate::platform::{TrayAction, load_app_icon_rgba};
+use crate::platform::{TrayAction, ensure_notification_icon_path, load_app_icon_rgba_resized};
 
 const RUN_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const AUTOSTART_VALUE_NAME: &str = "CryptoSeguimiento";
@@ -192,11 +192,17 @@ pub fn is_autostart_enabled() -> Result<bool, String> {
 /// Envía una notificación Toast nativa de Windows 10/11.
 /// Es seguro llamarla desde cualquier hilo, incluso cuando la ventana está oculta en la bandeja.
 pub fn send_notification(title: &str, body: &str) -> Result<(), String> {
-    Toast::new(Toast::POWERSHELL_APP_ID)
+    let mut toast = Toast::new(Toast::POWERSHELL_APP_ID)
         .title(title)
         .text1(body)
         .sound(Some(Sound::Default))
-        .duration(ToastDuration::Short)
+        .duration(ToastDuration::Short);
+
+    if let Some(icon_path) = ensure_notification_icon_path() {
+        toast = toast.icon(&icon_path, IconCrop::Square, "Crypto Seguimiento");
+    }
+
+    toast
         .show()
         .map_err(|e| format!("error al mostrar notificación de Windows: {e}"))
 }
@@ -241,7 +247,7 @@ impl TrayController {
         ])
         .map_err(|e| format!("error al construir menú del System Tray: {e}"))?;
 
-        let (rgba, w, h) = load_app_icon_rgba()
+        let (rgba, w, h) = load_app_icon_rgba_resized(64)
             .ok_or_else(|| "no se pudo decodificar el ícono embebido".to_string())?;
         let icon = Icon::from_rgba(rgba, w, h)
             .map_err(|e| format!("error al crear ícono del System Tray: {e}"))?;

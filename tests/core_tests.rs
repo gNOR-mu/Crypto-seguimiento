@@ -129,16 +129,21 @@ fn sqlite_store_seeds_uniswap_and_persists_full_lifecycle() {
     let cfg = store.get_settings().unwrap();
     assert_eq!(cfg.poll_interval_minutes, 10);
     assert!(cfg.minimize_to_tray);
+    assert_eq!(cfg.ui_scale_pct, 100);
 
-    // Guardar settings modificados.
+    // Guardar settings modificados (incluyendo tamaño de fuente).
     let updated_cfg = Settings {
         poll_interval_minutes: 15,
         minimize_to_tray: false,
         alerts_paused: true,
+        ui_scale_pct: 135,
         ..cfg
     };
     store.save_settings(&updated_cfg).unwrap();
-    assert_eq!(store.get_settings().unwrap().poll_interval_minutes, 15);
+    let reloaded = store.get_settings().unwrap();
+    assert_eq!(reloaded.poll_interval_minutes, 15);
+    assert_eq!(reloaded.ui_scale_pct, 135);
+    assert!((reloaded.ui_scale_factor() - 1.35).abs() < f32::EPSILON);
 
     // Snapshots y consulta de último precio.
     let t1 = Utc::now() - Duration::minutes(10);

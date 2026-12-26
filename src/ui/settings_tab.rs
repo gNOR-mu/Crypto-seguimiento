@@ -7,7 +7,7 @@ use std::thread;
 use chrono::Utc;
 use eframe::egui;
 
-use crate::domain::Asset;
+use crate::domain::{Asset, MAX_UI_SCALE_PCT, MIN_UI_SCALE_PCT};
 use crate::platform;
 use crate::ui::{COLOR_MUTED, COLOR_NEGATIVE, CryptoApp};
 
@@ -24,6 +24,63 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                     .num_columns(2)
                     .spacing([14.0, 8.0])
                     .show(ui, |ui| {
+                        ui.label("Tamaño de fuente / interfaz:");
+                        ui.horizontal(|ui| {
+                            let mut next_scale: Option<u16> = None;
+                            if ui
+                                .add_enabled(
+                                    app.settings_form.ui_scale_pct > MIN_UI_SCALE_PCT,
+                                    egui::Button::new("A-"),
+                                )
+                                .on_hover_text("Disminuir tamaño de fuente (-10%)")
+                                .clicked()
+                            {
+                                next_scale = Some(
+                                    app.settings_form
+                                        .ui_scale_pct
+                                        .saturating_sub(10)
+                                        .max(MIN_UI_SCALE_PCT),
+                                );
+                            }
+
+                            let slider_resp = ui.add(
+                                egui::Slider::new(
+                                    &mut app.settings_form.ui_scale_pct,
+                                    MIN_UI_SCALE_PCT..=MAX_UI_SCALE_PCT,
+                                )
+                                .step_by(5.0)
+                                .suffix("%"),
+                            );
+                            if slider_resp.changed() {
+                                next_scale = Some(app.settings_form.ui_scale_pct);
+                            }
+
+                            if ui
+                                .add_enabled(
+                                    app.settings_form.ui_scale_pct < MAX_UI_SCALE_PCT,
+                                    egui::Button::new("A+"),
+                                )
+                                .on_hover_text("Aumentar tamaño de fuente (+10%)")
+                                .clicked()
+                            {
+                                next_scale = Some(
+                                    app.settings_form
+                                        .ui_scale_pct
+                                        .saturating_add(10)
+                                        .min(MAX_UI_SCALE_PCT),
+                                );
+                            }
+
+                            if ui.small_button("100%").clicked() {
+                                next_scale = Some(100);
+                            }
+
+                            if let Some(pct) = next_scale {
+                                app.apply_ui_scale(ui.ctx(), pct);
+                            }
+                        });
+                        ui.end_row();
+
                         ui.label("Intervalo de actualización (minutos):");
                         ui.add(
                             egui::TextEdit::singleline(&mut app.settings_form.poll_interval_str)

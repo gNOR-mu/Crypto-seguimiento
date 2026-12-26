@@ -639,6 +639,14 @@ impl Store {
                     "autostart_windows" => cfg.autostart_windows = v == "true",
                     "minimize_to_tray" => cfg.minimize_to_tray = v == "true",
                     "alerts_paused" => cfg.alerts_paused = v == "true",
+                    "ui_scale_pct" => {
+                        if let Ok(pct) = v.parse::<u16>() {
+                            cfg.ui_scale_pct = pct.clamp(
+                                crate::domain::MIN_UI_SCALE_PCT,
+                                crate::domain::MAX_UI_SCALE_PCT,
+                            );
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -649,6 +657,10 @@ impl Store {
     /// Guarda todas las preferencias del usuario de forma atómica.
     pub fn save_settings(&self, cfg: &Settings) -> Result<(), StorageError> {
         let interval = cfg.poll_interval_minutes.max(1);
+        let ui_scale_pct = cfg.ui_scale_pct.clamp(
+            crate::domain::MIN_UI_SCALE_PCT,
+            crate::domain::MAX_UI_SCALE_PCT,
+        );
         let provider = if cfg.provider_name.trim().is_empty() {
             "coingecko"
         } else {
@@ -665,6 +677,7 @@ impl Store {
             ("autostart_windows", cfg.autostart_windows.to_string()),
             ("minimize_to_tray", cfg.minimize_to_tray.to_string()),
             ("alerts_paused", cfg.alerts_paused.to_string()),
+            ("ui_scale_pct", ui_scale_pct.to_string()),
         ];
 
         self.with_conn(|conn| {

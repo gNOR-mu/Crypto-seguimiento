@@ -27,6 +27,10 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
 winreg = "0.55"
 winrt-notification = "0.5"
 
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+winresource = "0.1"
+
 [profile.release]
 opt-level = "s"
 lto = true

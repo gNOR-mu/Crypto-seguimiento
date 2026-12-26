@@ -18,11 +18,14 @@ use eframe::egui;
 use rust_decimal::Decimal;
 
 use crate::domain::{
-    AlertEvent, AlertRule, Asset, AssetSearchResult, Currency, PortfolioSummary, PriceSnapshot,
-    ReferenceMode, RuleType, Settings, Transaction, TransactionType,
+    AlertEvent, AlertRule, Asset, AssetSearchResult, Currency, MAX_UI_SCALE_PCT, MIN_UI_SCALE_PCT,
+    PortfolioSummary, PriceSnapshot, ReferenceMode, RuleType, Settings, Transaction,
+    TransactionType,
 };
 use crate::platform::tooltip::format_tray_tooltip;
-use crate::platform::{SingleInstanceGuard, TrayAction, TrayController};
+use crate::platform::{
+    SingleInstanceGuard, TrayAction, TrayController, load_app_icon_rgba_resized,
+};
 use crate::poller::{PollUpdate, PollerHandle, PollerStatus};
 use crate::portfolio;
 use crate::provider::ProviderRegistry;
@@ -156,6 +159,7 @@ pub(crate) struct SettingsFormState {
     pub coingecko_api_key: String,
     pub minimize_to_tray: bool,
     pub autostart_windows: bool,
+    pub ui_scale_pct: u16,
     pub search_query: String,
     pub search_in_progress: bool,
     pub search_results: Vec<AssetSearchResult>,
@@ -189,6 +193,7 @@ pub struct CryptoApp {
     poll_rx: Receiver<PollUpdate>,
     tray: Option<TrayController>,
     single_instance: Option<SingleInstanceGuard>,
+    app_icon_tex: Option<egui::TextureHandle>,
     force_close: Arc<AtomicBool>,
     allow_close: bool,
 
@@ -226,6 +231,15 @@ impl CryptoApp {
         configure_visuals(&cc.egui_ctx);
 
         let settings = store.get_settings().unwrap_or_default();
+        cc.egui_ctx.set_zoom_factor(settings.ui_scale_factor());
+
+        let app_icon_tex = load_app_icon_rgba_resized(64).map(|(rgba, w, h)| {
+            let color_img =
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            cc.egui_ctx
+                .load_texture("app_icon", color_img, egui::TextureOptions::LINEAR)
+        });
+
         let (poll_tx, poll_rx) = mpsc::channel();
         let force_close = Arc::new(AtomicBool::new(false));
 
@@ -279,6 +293,7 @@ impl CryptoApp {
             coingecko_api_key: settings.coingecko_api_key.clone(),
             minimize_to_tray: settings.minimize_to_tray,
             autostart_windows: settings.autostart_windows,
+            ui_scale_pct: settings.ui_scale_pct,
             search_query: String::new(),
             search_in_progress: false,
             search_results: Vec::new(),
@@ -297,6 +312,7 @@ impl CryptoApp {
             poll_rx,
             tray,
             single_instance,
+            app_icon_tex,
             force_close,
             allow_close: false,
             active_tab: ActiveTab::Dashboard,
@@ -320,6 +336,19 @@ impl CryptoApp {
 
         app.reload_from_store();
         app
+    }
+
+    /// Aplica inmediatamente el porcentaje de tamaño de fuente / escala y lo guarda en SQLite.
+    pub(crate) fn apply_ui_scale(&mut self, ctx: &egui::Context, pct: u16) {
+        let clamped = pct.clamp(MIN_UI_SCALE_PCT, MAX_UI_SCALE_PCT);
+        self.settings.ui_scale_pct = clamped;
+        self.settings_form.ui_scale_pct = clamped;
+        ctx.set_zoom_factor(self.settings.ui_scale_factor());
+        if let Err(err) = self.store.save_settings(&self.settings) {
+            self.set_error(format!("No se pudo guardar el tamaño de fuente: {err}"));
+        } else {
+            self.set_info(format!("Tamaño de fuente ajustado a {clamped}%."));
+        }
     }
 
     /// Recarga en memoria todos los datos desde SQLite y actualiza el tooltip del System Tray.
@@ -523,6 +552,9 @@ impl eframe::App for CryptoApp {
         egui::TopBottomPanel::top("top_nav").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
+                if let Some(ref tex) = self.app_icon_tex {
+                    ui.add(egui::Image::new((tex.id(), egui::vec2(22.0, 22.0))));
+                }
                 ui.heading("Crypto Seguimiento");
                 ui.separator();
 
