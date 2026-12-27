@@ -2,6 +2,10 @@
 
 Resumen de cambios por versión de **Crypto Seguimiento**.
 
+## [0.3.2] - 2026-12-27
+### Mejorado
+- Al pulsar **Quitar** en una criptomoneda en **Ajustes → Criptomonedas en seguimiento**, ahora se muestra un diálogo de advertencia y confirmación detallando que se eliminarán sus transacciones, alertas, histórico de precios y simulaciones guardadas antes de continuar.
+
 ## [0.3.1] - 2026-12-26
 ### Agregado
 - Indicadores de color (`🟢` ganancia, `🔴` pérdida, `⚪` equilibrio) junto a la ganancia/pérdida no realizada (`G/P`) en el tooltip de la bandeja del sistema.

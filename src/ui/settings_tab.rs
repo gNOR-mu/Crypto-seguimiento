@@ -249,23 +249,31 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                 ui.add_space(6.0);
 
                 let mut toggle_asset: Option<(String, bool)> = None;
-                let mut delete_asset: Option<String> = None;
 
                 for asset in &app.assets {
-                    ui.horizontal(|ui| {
-                        let mut enabled = asset.enabled;
-                        if ui
-                            .checkbox(
-                                &mut enabled,
-                                format!("{} — {} (id: {})", asset.symbol, asset.name, asset.id),
-                            )
-                            .changed()
-                        {
-                            toggle_asset = Some((asset.id.clone(), enabled));
-                        }
-                        if app.assets.len() > 1 && ui.small_button("Quitar").clicked() {
-                            delete_asset = Some(asset.id.clone());
-                        }
+                    ui.push_id(&asset.id, |ui| {
+                        ui.horizontal(|ui| {
+                            let mut enabled = asset.enabled;
+                            if ui
+                                .checkbox(
+                                    &mut enabled,
+                                    format!("{} — {} (id: {})", asset.symbol, asset.name, asset.id),
+                                )
+                                .on_hover_text(
+                                    "Desmarcar pausa las consultas de precio y alertas sin borrar tus datos.",
+                                )
+                                .changed()
+                            {
+                                toggle_asset = Some((asset.id.clone(), enabled));
+                            }
+                            if app.assets.len() > 1 && ui.small_button("Quitar").clicked() {
+                                app.settings_form.pending_delete_asset = Some((
+                                    asset.id.clone(),
+                                    asset.symbol.clone(),
+                                    asset.name.clone(),
+                                ));
+                            }
+                        });
                     });
                 }
 
@@ -284,17 +292,8 @@ pub(crate) fn show(app: &mut CryptoApp, ui: &mut egui::Ui) {
                         None => app.set_error("La bóveda está bloqueada."),
                     }
                 }
-                if let Some(id) = delete_asset {
-                    let res = app.store.as_ref().map(|s| s.delete_asset(&id));
-                    match res {
-                        Some(Ok(())) => {
-                            app.reload_from_store();
-                            app.set_info("Moneda eliminada del seguimiento.");
-                        }
-                        Some(Err(err)) => app.set_error(format!("Error al quitar moneda: {err}")),
-                        None => app.set_error("La bóveda está bloqueada."),
-                    }
-                }
+
+                show_delete_asset_confirmation_dialog(app, ui.ctx());
 
                 ui.separator();
                 ui.strong("Buscar y agregar criptomoneda (CoinGecko)");
@@ -821,5 +820,74 @@ fn add_asset(app: &mut CryptoApp, asset: Asset) {
         }
         Some(Err(err)) => app.set_error(format!("No se pudo agregar la moneda: {err}")),
         None => app.set_error("La bóveda está bloqueada."),
+    }
+}
+
+fn show_delete_asset_confirmation_dialog(app: &mut CryptoApp, ctx: &egui::Context) {
+    let Some((id, symbol, name)) = app.settings_form.pending_delete_asset.clone() else {
+        return;
+    };
+
+    let mut open = true;
+    let mut confirmed = false;
+    let mut cancelled = false;
+
+    egui::Window::new("Confirmar eliminación de criptomoneda")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(430.0)
+        .max_width(430.0)
+        .show(ctx, |ui| {
+            ui.label(
+                egui::RichText::new(format!("¿Seguro que deseas quitar {symbol} — {name}?"))
+                    .strong()
+                    .color(COLOR_WARNING),
+            );
+            ui.add_space(6.0);
+            ui.label("Esta acción es irreversible y eliminará permanentemente:");
+            ui.label(format!("  • Todas las transacciones registradas de {symbol}"));
+            ui.label("  • El histórico de precios y reglas/eventos de alertas");
+            ui.label("  • Las simulaciones de venta guardadas");
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(
+                    "Consejo: si solo deseas pausar el seguimiento sin perder datos, desmarca su casilla en lugar de quitarla.",
+                )
+                .color(COLOR_MUTED)
+                .small(),
+            );
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let delete_btn = egui::Button::new(
+                    egui::RichText::new("Sí, quitar definitivamente").color(egui::Color32::WHITE),
+                )
+                .fill(COLOR_NEGATIVE);
+                if ui.add(delete_btn).clicked() {
+                    confirmed = true;
+                }
+                if ui.button("Cancelar").clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+
+    if confirmed {
+        app.settings_form.pending_delete_asset = None;
+        let res = app.store.as_ref().map(|s| s.delete_asset(&id));
+        match res {
+            Some(Ok(())) => {
+                app.reload_from_store();
+                app.set_info(format!("{symbol} ({name}) eliminada del seguimiento."));
+            }
+            Some(Err(err)) => app.set_error(format!("Error al quitar moneda: {err}")),
+            None => app.set_error("La bóveda está bloqueada."),
+        }
+    } else if cancelled || !open {
+        app.settings_form.pending_delete_asset = None;
     }
 }

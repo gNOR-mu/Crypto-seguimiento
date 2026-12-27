@@ -228,6 +228,8 @@ pub(crate) struct SettingsFormState {
     pub manual_id: String,
     pub manual_symbol: String,
     pub manual_name: String,
+    /// Moneda pendiente de confirmación para eliminar: `(id, symbol, name)`.
+    pub pending_delete_asset: Option<(String, String, String)>,
 }
 
 impl SettingsFormState {
@@ -236,6 +238,7 @@ impl SettingsFormState {
         self.current_password.zeroize();
         self.new_password.zeroize();
         self.confirm_password.zeroize();
+        self.pending_delete_asset = None;
     }
 }
 
@@ -469,6 +472,7 @@ impl CryptoApp {
             manual_id: String::new(),
             manual_symbol: String::new(),
             manual_name: String::new(),
+            pending_delete_asset: None,
         };
 
         let mut app = Self {
